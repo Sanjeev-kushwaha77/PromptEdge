@@ -11,9 +11,9 @@ Docs:
 
 from fastapi import FastAPI
 
+from app.api.chat import router as chat_router
 from app.core.config import settings
 
-# Create the FastAPI app
 app = FastAPI(
     title=settings.app_name,
     description="Privacy-preserving centralized AI security gateway",
@@ -21,15 +21,13 @@ app = FastAPI(
     debug=settings.app_debug,
 )
 
+# Include the chat router (POST /api/chat)
+app.include_router(chat_router)
+
 
 @app.get("/health")
 def health_check() -> dict:
-    """
-    Health endpoint for monitoring / load balancer checks.
-
-    Returns basic service info. No inspection logic here yet —
-    security engines come in later steps.
-    """
+    """Health endpoint for monitoring / load balancer checks."""
     return {
         "status": "ok",
         "service": settings.app_name,
