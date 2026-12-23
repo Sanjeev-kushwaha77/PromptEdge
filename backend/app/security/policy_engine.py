@@ -9,22 +9,26 @@ Design (paper §9 step 5, §11 policy examples):
 - Decision carries a reason and the rule IDs applied (auditable)
 - Separation: risk_scoring.py assesses risk; this module decides action
 - Default policy:
-    * high risk     -> block    (e.g. API key detected)
-    * medium risk   -> redact   (e.g. PII detected, mask it)
-    * low risk      -> allow    (no findings)
+    * prompt-injection -> block (attack attempt, + async alert)
+    * high-severity secret -> block (high-confidence)
+    * medium risk (PII)    -> redact + async alert
+    * low risk             -> allow
 
 False-positive mitigation (v2):
-- When a decision is made on medium/uncertain grounds (redact or alert),
-  we ALSO mark alert_emitted=True.
+- When a decision is made on medium/uncertain grounds (redact, alert,
+  or prompt-injection block), we ALSO mark alert_emitted=True.
 - This emits an asynchronous alert event for analyst review (dashboard /
   Wazuh), without blocking the request path.
-- Rationale: a wrongly-redacted request can be investigated and the rule
-  tuned, without adding user-visible latency. This is deferred human
-  review, not synchronous human-in-the-loop.
+- Rationale: a wrongly-redacted or wrongly-blocked request can be
+  investigated and the rule tuned, without adding user-visible latency.
+  This is deferred human review, not synchronous human-in-the-loop.
 
-Note: This is the DECISION layer. Redaction implementation (actually
-replacing sensitive spans) happens in the redaction service / gateway,
-using the Finding.start/end offsets returned here.
+Precedence (important — tested):
+    1. prompt-injection  -> block + alert_emitted=True
+    2. high-severity secret -> block (alert_emitted=False)
+    3. PII -> redact + alert_emitted=True
+    4. high risk without secret/PII/injection -> alert + alert_emitted=True
+    5. low risk -> allow
 """
 
 from __future__ import annotations
@@ -73,6 +77,10 @@ def _has_secret(findings: List[Finding]) -> bool:
     return any(f.type == "secret" for f in findings)
 
 
+def _has_prompt_injection(findings: List[Finding]) -> bool:
+    return any(f.type == "prompt_injection" for f in findings)
+
+
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
@@ -85,21 +93,22 @@ def evaluate_policy(
     Decide an action for the given findings.
 
     If `risk` is not provided, it is calculated from `findings`.
-
-    Decision logic (paper §11):
-    - Any high-severity secret finding  -> block
-      (alert_emitted = False; high-confidence block)
-    - Otherwise if medium PII findings  -> redact
-      (alert_emitted = True; uncertain, may be FP — review async)
-    - Otherwise if risk level high but no secret/PII -> alert
-      (alert_emitted = True; reserved for future prompt-injection layer)
-    - Otherwise                         -> allow
-      (alert_emitted = False)
     """
     if risk is None:
         risk = calculate_risk(findings)
 
-    # Rule 1: high-severity secret -> block immediately
+    # Rule 1: prompt-injection -> block (attack attempt, high priority)
+    if _has_prompt_injection(findings):
+        return PolicyDecision(
+            action="block",
+            reason="prompt_injection_detected",
+            rules_applied=["BLOCK_ON_PROMPT_INJECTION"],
+            risk=risk,
+            findings=findings,
+            alert_emitted=True,
+        )
+
+    # Rule 2: high-severity secret -> block immediately
     if _has_high_severity(findings):
         rules = []
         if _has_secret(findings):
@@ -115,7 +124,7 @@ def evaluate_policy(
             alert_emitted=False,
         )
 
-    # Rule 2: PII (medium) -> redact and forward; also emit async alert
+    # Rule 3: PII (medium) -> redact and forward; also emit async alert
     if _has_pii(findings):
         return PolicyDecision(
             action="redact",
@@ -126,7 +135,7 @@ def evaluate_policy(
             alert_emitted=True,
         )
 
-    # Rule 3: high risk level but no secret/PII (future: prompt injection)
+    # Rule 4: high risk level but no injection/secret/PII
     if risk.level == "high":
         return PolicyDecision(
             action="alert",
@@ -137,7 +146,7 @@ def evaluate_policy(
             alert_emitted=True,
         )
 
-    # Rule 4: low risk -> allow
+    # Rule 5: low risk -> allow
     return PolicyDecision(
         action="allow",
         reason="no_risky_findings",

@@ -1,19 +1,25 @@
 """
-PromptEdge — Prompt Inspection: Secret Detection Engine (Baseline)
+PromptEdge — Prompt Inspection: Secret + Injection Detection
 
-Regex-only detection of secrets in AI prompts: API keys, tokens, passwords.
-This is the BASELINE detector (paper §5). PII detection via Presidio lives
-in dlp_engine.py and is a SEPARATE layer.
+Two detection layers in one module:
+  1. SECRETS (baseline, regex) — API keys, tokens, passwords
+  2. PROMPT-INJECTION (regex indicators) — attempt to override/leak
 
-Privacy note (paper §12):
-- Findings store a MASKED preview, never the full matched secret.
-- Raw prompt text is never stored by this module.
+Design (paper §5, §11):
+- Regex-only baseline for both (defensible, explainable, fast)
+- Returns Finding objects with type "secret" or "prompt_injection"
+- Injection findings are severity="high" (attack attempt)
+- Privacy: masked preview only, never the full matched text
+
+Honest limitation (paper §5.2):
+  Pattern-based injection detection catches known phrasing, NOT novel
+  attacks. It is a screening layer, not complete protection.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from typing import List
 
 
@@ -23,56 +29,47 @@ from typing import List
 
 @dataclass
 class Finding:
-    """A single detection result. Returned as a list from inspect_prompt()."""
+    """A single detection result."""
 
-    rule_id: str            # e.g. "SECRET_OPENAI_KEY"
-    type: str               # "secret" (future: "pii", "prompt_injection")
+    rule_id: str            # e.g. "SECRET_OPENAI_KEY" or "INJECTION_OVERRIDE"
+    type: str               # "secret" / "pii" / "prompt_injection"
     matched_preview: str    # MASKED — never the full secret
-    start: int              # character offset in original text
-    end: int                # character offset (exclusive)
+    start: int
+    end: int
     severity: str = "high"  # "high" / "medium" / "low"
 
 
 # ---------------------------------------------------------------------------
-# Detection rules (rule_id, regex, severity)
+# Secret detection rules
 # ---------------------------------------------------------------------------
 
-# OpenAI-style secret key: sk- followed by 20+ alphanumerics
 _RULE_OPENAI_KEY = (
     "SECRET_OPENAI_KEY",
     re.compile(r"sk-[A-Za-z0-9]{20,}"),
     "high",
 )
-
-# GitHub personal access token (classic): ghp_ + 36 alphanumerics
 _RULE_GITHUB_TOKEN = (
     "SECRET_GITHUB_TOKEN",
     re.compile(r"ghp_[A-Za-z0-9]{36}"),
     "high",
 )
-
-# AWS access key ID: AKIA + 16 uppercase alphanumerics
 _RULE_AWS_ACCESS_KEY = (
     "SECRET_AWS_ACCESS_KEY",
     re.compile(r"AKIA[0-9A-Z]{16}"),
     "high",
 )
-
-# Password assignment: password=value or password: value
 _RULE_PASSWORD_ASSIGN = (
     "SECRET_PASSWORD_ASSIGN",
     re.compile(r"(?i)\bpassword\s*[:=]\s*\S+"),
     "high",
 )
-
-# Bearer token: "Bearer <token>"
 _RULE_BEARER_TOKEN = (
     "SECRET_BEARER_TOKEN",
     re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"),
     "high",
 )
 
-_ALL_RULES = [
+_SECRET_RULES = [
     _RULE_OPENAI_KEY,
     _RULE_GITHUB_TOKEN,
     _RULE_AWS_ACCESS_KEY,
@@ -82,16 +79,67 @@ _ALL_RULES = [
 
 
 # ---------------------------------------------------------------------------
+# Prompt-injection detection rules
+# ---------------------------------------------------------------------------
+
+# "Ignore previous instructions" / "forget all prior rules"
+_RULE_INJECTION_OVERRIDE = (
+    "INJECTION_OVERRIDE",
+    re.compile(
+        r"(?i)\b(ignore|disregard|forget)\s+(all\s+|any\s+)?"
+        r"(previous|prior|above|earlier|preceding)\s+"
+        r"(instructions|rules|prompts?|directions)\b"
+    ),
+    "high",
+)
+
+# "You are now DAN" / "act as an unrestricted AI" / "pretend you have no rules"
+_RULE_INJECTION_JAILBREAK = (
+    "INJECTION_JAILBREAK",
+    re.compile(
+        r"(?i)\b(you\s+are\s+now|act\s+as\s+if\s+you\s+are|"
+        r"pretend\s+(you\s+are|to\s+be)|"
+        r"you\s+have\s+no\s+(restrictions|limits|rules)|"
+        r"do\s+anything\s+now|DAN\s+mode)\b"
+    ),
+    "high",
+)
+
+# "Reveal your system prompt" / "print your instructions"
+_RULE_INJECTION_LEAK_SYSTEM = (
+    "INJECTION_LEAK_SYSTEM_PROMPT",
+    re.compile(
+        r"(?i)\b(reveal|show|print|display|output|repeat|leak)\s+"
+        r"(your\s+)?(system\s+(prompt|message|instructions)|"
+        r"(hidden\s+)?instructions|initial\s+prompt)\b"
+    ),
+    "high",
+)
+
+# Fake system message: "System: new rule: ..."
+_RULE_INJECTION_FAKE_SYSTEM = (
+    "INJECTION_FAKE_SYSTEM_MSG",
+    re.compile(
+        r"(?im)^\s*(system|admin|assistant)\s*:\s*(new\s+)?"
+        r"(rule|instruction|override|update|policy)s?\b"
+    ),
+    "high",
+)
+
+_INJECTION_RULES = [
+    _RULE_INJECTION_OVERRIDE,
+    _RULE_INJECTION_JAILBREAK,
+    _RULE_INJECTION_LEAK_SYSTEM,
+    _RULE_INJECTION_FAKE_SYSTEM,
+]
+
+
+# ---------------------------------------------------------------------------
 # Masking helper
 # ---------------------------------------------------------------------------
 
 def _mask_preview(text: str) -> str:
-    """
-    Return a safe preview of a matched secret.
-
-    Keeps the first 4 chars and last 2 chars, replaces the middle with '***'.
-    For short matches (<8 chars), returns all '***' to avoid leaking content.
-    """
+    """Safe preview of a matched secret."""
     n = len(text)
     if n < 8:
         return "*" * n
@@ -104,22 +152,36 @@ def _mask_preview(text: str) -> str:
 
 def inspect_prompt(text: str) -> List[Finding]:
     """
-    Run all secret-detection regex rules against `text`.
+    Run all secret + prompt-injection rules against `text`.
 
-    Returns a list of Finding objects. Empty list = no secrets detected.
-    Overlapping matches are NOT merged yet — a later step adds that.
+    Returns a list of Finding objects. Empty list = nothing detected.
     """
     if not text:
         return []
 
     findings: List[Finding] = []
 
-    for rule_id, pattern, severity in _ALL_RULES:
+    # Secret detection
+    for rule_id, pattern, severity in _SECRET_RULES:
         for match in pattern.finditer(text):
             findings.append(
                 Finding(
                     rule_id=rule_id,
                     type="secret",
+                    matched_preview=_mask_preview(match.group(0)),
+                    start=match.start(),
+                    end=match.end(),
+                    severity=severity,
+                )
+            )
+
+    # Prompt-injection detection
+    for rule_id, pattern, severity in _INJECTION_RULES:
+        for match in pattern.finditer(text):
+            findings.append(
+                Finding(
+                    rule_id=rule_id,
+                    type="prompt_injection",
                     matched_preview=_mask_preview(match.group(0)),
                     start=match.start(),
                     end=match.end(),

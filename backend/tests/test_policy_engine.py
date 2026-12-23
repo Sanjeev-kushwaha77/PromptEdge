@@ -128,3 +128,22 @@ def test_rules_applied_is_list():
     decision = evaluate_policy([])
     assert isinstance(decision.rules_applied, list)
     assert decision.rules_applied == []
+
+    # ---------------------------------------------------------------------------
+# Prompt-injection path (added in Step 14)
+# ---------------------------------------------------------------------------
+
+def test_prompt_injection_blocks():
+    """Prompt-injection finding -> block, no async alert."""
+    injection = Finding(
+        rule_id="INJECTION_OVERRIDE",
+        type="prompt_injection",
+        matched_preview="Igno***ns",
+        start=0,
+        end=20,
+        severity="high",
+    )
+    decision = evaluate_policy([injection])
+    assert decision.action == "block"
+    assert decision.alert_emitted is True
+    assert "BLOCK_ON_PROMPT_INJECTION" in decision.rules_applied
