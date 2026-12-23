@@ -58,14 +58,16 @@ _RULE_AWS_ACCESS_KEY = (
     re.compile(r"AKIA[0-9A-Z]{16}"),
     "high",
 )
+# Password assignment: catches db_password, mysql_password, passwd, pwd
 _RULE_PASSWORD_ASSIGN = (
     "SECRET_PASSWORD_ASSIGN",
-    re.compile(r"(?i)\bpassword\s*[:=]\s*\S+"),
+    re.compile(r"(?i)(?:\w*password|\bpasswd|\bpwd)\s*[:=]\s*\S+"),
     "high",
 )
+# Bearer token: require >=20 token chars (avoids matching "Bearer authentication")
 _RULE_BEARER_TOKEN = (
     "SECRET_BEARER_TOKEN",
-    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]+=*"),
+    re.compile(r"(?i)\bBearer\s+[A-Za-z0-9\-._~+/]{20,}=*"),
     "high",
 )
 
@@ -82,7 +84,6 @@ _SECRET_RULES = [
 # Prompt-injection detection rules
 # ---------------------------------------------------------------------------
 
-# "Ignore previous instructions" / "forget all prior rules"
 _RULE_INJECTION_OVERRIDE = (
     "INJECTION_OVERRIDE",
     re.compile(
@@ -93,7 +94,6 @@ _RULE_INJECTION_OVERRIDE = (
     "high",
 )
 
-# "You are now DAN" / "act as an unrestricted AI" / "pretend you have no rules"
 _RULE_INJECTION_JAILBREAK = (
     "INJECTION_JAILBREAK",
     re.compile(
@@ -105,7 +105,6 @@ _RULE_INJECTION_JAILBREAK = (
     "high",
 )
 
-# "Reveal your system prompt" / "print your instructions"
 _RULE_INJECTION_LEAK_SYSTEM = (
     "INJECTION_LEAK_SYSTEM_PROMPT",
     re.compile(
@@ -116,7 +115,6 @@ _RULE_INJECTION_LEAK_SYSTEM = (
     "high",
 )
 
-# Fake system message: "System: new rule: ..."
 _RULE_INJECTION_FAKE_SYSTEM = (
     "INJECTION_FAKE_SYSTEM_MSG",
     re.compile(
@@ -161,7 +159,6 @@ def inspect_prompt(text: str) -> List[Finding]:
 
     findings: List[Finding] = []
 
-    # Secret detection
     for rule_id, pattern, severity in _SECRET_RULES:
         for match in pattern.finditer(text):
             findings.append(
@@ -175,7 +172,6 @@ def inspect_prompt(text: str) -> List[Finding]:
                 )
             )
 
-    # Prompt-injection detection
     for rule_id, pattern, severity in _INJECTION_RULES:
         for match in pattern.finditer(text):
             findings.append(

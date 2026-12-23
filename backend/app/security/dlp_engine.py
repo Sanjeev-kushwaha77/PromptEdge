@@ -8,12 +8,16 @@ This is LAYER 1 of the proposed layered inspection (paper §5):
   - Optional later: ML classifier
 
 Design:
-- Returns Finding objects in the SAME shape as prompt_inspection.py
-  so the policy engine can treat both engines uniformly.
-- type = "pii" (vs "secret" from prompt_inspection).
+- Returns Finding objects in the SAME shape as prompt_inspection.py.
+- type = "pii".
 - Privacy: masked preview only, never full PII (paper §12).
-- Model: uses en_core_web_sm (small, ~12 MB) instead of Presidio's default
-  en_core_web_lg (~400 MB) to keep the prototype lightweight and fast.
+- Uses en_core_web_sm (small model, ~12 MB) instead of Presidio's default
+  en_core_web_lg (~400 MB) to keep the prototype lightweight.
+
+False-positive control:
+- PERSON entity from Presidio is noisy on proper nouns (e.g. "Docker",
+  "Goa" flagged as names). We apply a minimum confidence threshold
+  for PERSON only, to reduce these false positives.
 """
 
 from __future__ import annotations
@@ -31,14 +35,12 @@ from app.security.prompt_inspection import Finding
 # ---------------------------------------------------------------------------
 _analyzer: AnalyzerEngine | None = None
 
+# Minimum confidence for PERSON findings (tuned on evaluation dataset)
+_PERSON_MIN_SCORE = 0.7
+
 
 def _get_analyzer() -> AnalyzerEngine:
-    """
-    Return the Presidio AnalyzerEngine, initialized with en_core_web_sm.
-
-    We explicitly configure the small spaCy model (not Presidio's default
-    en_core_web_lg) to avoid a 400 MB download and speed up startup.
-    """
+    """Return the Presidio AnalyzerEngine with en_core_web_sm."""
     global _analyzer
     if _analyzer is None:
         nlp_configuration = {
@@ -99,6 +101,16 @@ def inspect_pii(text: str) -> List[Finding]:
     findings: List[Finding] = []
     for r in results:
         matched = text[r.start : r.end]
+
+        # PERSON is noisy on proper nouns — require higher confidence.
+        if r.entity_type == "PERSON" and r.score < _PERSON_MIN_SCORE:
+            continue
+
+        # PERSON heuristic: require at least 2 words (first + last name).
+        # Single-word PERSON findings are typically proper nouns (e.g.
+        # "Docker", "Goa") — filter them out.
+        if r.entity_type == "PERSON" and len(matched.split()) < 2:
+            continue
         findings.append(
             Finding(
                 rule_id=_ENTITY_MAP.get(r.entity_type, f"PII_{r.entity_type}"),
