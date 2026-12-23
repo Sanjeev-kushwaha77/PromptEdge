@@ -126,7 +126,6 @@ def test_response_shape_has_required_fields():
 # ---------------------------------------------------------------------------
 # Response-leak path (Step 15)
 # ---------------------------------------------------------------------------
-
 def test_response_leak_returns_502(monkeypatch):
     """
     If the AI response leaks a secret, the gateway must block it with 502.
@@ -135,11 +134,14 @@ def test_response_leak_returns_502(monkeypatch):
     response for this test only — the real mock adapter stays clean.
     """
     from app.api import chat as chat_module
-    from app.providers.mock_adapter import MockProviderResponse
+    from app.providers.base import ProviderResponse
 
-    def _leaking_provider(prompt: str) -> MockProviderResponse:
-        return MockProviderResponse(
-            content="Here is a leaked key: sk-" + "z" * 30
+    def _leaking_provider(prompt: str) -> ProviderResponse:
+        return ProviderResponse(
+            content="Here is a leaked key: sk-" + "z" * 30,
+            provider="mock",
+            model="mock-leak-test",
+            finish_reason="stop",
         )
 
     monkeypatch.setattr(chat_module, "call_mock_provider", _leaking_provider)

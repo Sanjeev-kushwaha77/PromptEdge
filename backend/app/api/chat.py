@@ -24,7 +24,9 @@ from __future__ import annotations
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
+from app.core.config import settings
 from app.providers.mock_adapter import call_mock_provider
+from app.providers.ollama_adapter import call_ollama_provider
 from app.security.dlp_engine import inspect_pii
 from app.security.policy_engine import evaluate_policy
 from app.security.prompt_inspection import inspect_prompt
@@ -41,7 +43,7 @@ router = APIRouter(prefix="/api", tags=["chat"])
 
 class ChatRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=10000)
-    model: str = Field(default="mock-echo-1", description="target model id")
+    model: str | None = Field(default=None, description="target model id")
 
 
 class ChatResponse(BaseModel):
@@ -97,8 +99,11 @@ def chat(request: ChatRequest) -> ChatResponse:
     else:
         forwarded = request.prompt
 
-    # 5. Call the provider (mock for now)
-    provider_response = call_mock_provider(forwarded)
+    # 5. Call the configured provider (mock or ollama)
+    if settings.ai_provider == "ollama":
+        provider_response = call_ollama_provider(forwarded, model=request.model)
+    else:
+        provider_response = call_mock_provider(forwarded)
 
     # 6. Inspect the AI RESPONSE (paper §3.1 Objective 5)
     response_findings = inspect_response(provider_response.content)
