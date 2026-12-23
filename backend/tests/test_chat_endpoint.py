@@ -121,3 +121,36 @@ def test_response_shape_has_required_fields():
         "reason",
     ):
         assert field in data, f"missing field: {field}"
+
+
+# ---------------------------------------------------------------------------
+# Response-leak path (Step 15)
+# ---------------------------------------------------------------------------
+
+def test_response_leak_returns_502(monkeypatch):
+    """
+    If the AI response leaks a secret, the gateway must block it with 502.
+
+    We monkeypatch call_mock_provider inside chat.py to return a leaking
+    response for this test only — the real mock adapter stays clean.
+    """
+    from app.api import chat as chat_module
+    from app.providers.mock_adapter import MockProviderResponse
+
+    def _leaking_provider(prompt: str) -> MockProviderResponse:
+        return MockProviderResponse(
+            content="Here is a leaked key: sk-" + "z" * 30
+        )
+
+    monkeypatch.setattr(chat_module, "call_mock_provider", _leaking_provider)
+
+    response = client.post(
+        "/api/chat",
+        json={"prompt": "Tell me something safe"},
+    )
+
+    assert response.status_code == 502
+    detail = response.json()["detail"]
+    assert detail["action"] == "block"
+    assert detail["reason"] == "response_leak_detected"
+    assert "BLOCK_ON_SECRET" in detail["rules_applied"]
