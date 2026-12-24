@@ -12,7 +12,7 @@ python-multipart==0.0.20
 
 # ===== Database (install when needed, listed now) =====
 sqlalchemy==2.0.36
-psycopg2-binary==2.9.10
+psycopg2-binary==2.9.13
 alembic==1.14.0
 
 # ===== Security Inspection (PII / Secrets) =====
