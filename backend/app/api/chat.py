@@ -42,6 +42,7 @@ from app.security.policy_engine import evaluate_policy
 from app.security.prompt_inspection import inspect_prompt
 from app.security.redaction import redact_findings
 from app.security.response_inspection import inspect_response
+from app.security.session_tracker import get_session_pii_types, update_session_pii
 from app.security.risk_scoring import calculate_risk
 
 router = APIRouter(prefix="/api", tags=["chat"])
@@ -54,6 +55,10 @@ router = APIRouter(prefix="/api", tags=["chat"])
 class ChatRequest(BaseModel):
     prompt: str = Field(..., min_length=1, max_length=10000)
     model: str | None = Field(default=None, description="target model id")
+    session_id: str | None = Field(
+        default=None,
+        description="optional session id for cross-prompt PII tracking (Step 21B)",
+    )
 
 
 class ChatResponse(BaseModel):
@@ -92,9 +97,42 @@ def chat(
     pii_findings = inspect_pii(request.prompt)
     findings = secret_findings + pii_findings
 
+    # 1b. Session-aware PII aggregation (Step 21B)
+    # Track PII types across prompts in this session.
+    # If session accumulates 3+ distinct PII types -> treat as bundle -> block.
+    session_pii_count = 0
+    session_pii_types: list[str] = []
+    if request.session_id:
+        current_pii_types = [f.rule_id for f in pii_findings]
+        session_pii_types = update_session_pii(
+            db=db,
+            session_id=request.session_id,
+            pii_rule_ids=current_pii_types,
+        )
+        session_pii_count = len(session_pii_types)
+
     # 2. Risk + policy decision
     risk = calculate_risk(findings)
     decision = evaluate_policy(findings, risk=risk)
+
+    # 2b. Session bundle override (Step 21B):
+    # If the SESSION has accumulated 3+ distinct PII types, block even if
+    # this single prompt looks safe — the combined profile is identifiable.
+    # (Secrets/injection still take priority via existing rules.)
+    if (
+        session_pii_count >= 3
+        and decision.action not in ("block",)
+        and not any(f.severity == "high" for f in findings)
+    ):
+        from app.security.policy_engine import PolicyDecision
+        decision = PolicyDecision(
+            action="block",
+            reason="session_pii_bundle_detected",
+            rules_applied=["BLOCK_ON_SESSION_PII_BUNDLE"],
+            risk=risk,
+            findings=findings,
+            alert_emitted=True,
+        )
 
     # 3. Block the prompt if policy says so
     if decision.action == "block":

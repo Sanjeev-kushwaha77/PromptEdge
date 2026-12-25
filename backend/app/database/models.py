@@ -147,3 +147,33 @@ class AuditEvent(Base):
 
     # Correlation id (to join prompt-side and response-side events later)
     request_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
+
+    # ---------------------------------------------------------------------------
+# Session — tracks PII types seen across prompts in one chat session
+# ---------------------------------------------------------------------------
+
+class Session(Base):
+    """
+    Tracks distinct PII types seen in a chat session (10-minute window).
+
+    Privacy (paper §12):
+    - Stores ONLY PII *types* (e.g. "PII_EMAIL", "PII_PERSON_NAME") as JSON.
+    - NEVER stores raw PII values or prompt text.
+
+    Purpose (Step 21B — slow-drip exfiltration defense):
+    - A session that accumulates 3+ distinct PII types across multiple
+      prompts is treated as an identifying profile -> policy blocks.
+    """
+
+    __tablename__ = "sessions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    session_id: Mapped[str] = mapped_column(String(128), unique=True, index=True, nullable=False)
+
+    # JSON list of PII rule_ids seen in this session, e.g. ["PII_EMAIL", "PII_PHONE"]
+    pii_types: Mapped[str] = mapped_column(Text, default="[]", nullable=False)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    last_seen: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow, index=True
+    )
