@@ -9,24 +9,32 @@ Pipeline:
       -> dlp_engine (PII detection)
       -> risk_scoring (aggregate)
       -> policy_engine (allow / block / redact / alert)
+      -> audit event (metadata only, no raw content)
       -> action:
            allow  -> forward to provider -> inspect response -> return
            redact -> redact spans, forward -> inspect response -> return
-           block  -> return 403 with decision details
+           block  -> record audit -> return 403 with decision details
            alert  -> forward + emit async alert
       -> response_inspection (secret + PII + injection on AI output)
 
 Auth: X-API-Key header required (Step 19).
+Audit: every decision persists to audit_events (Step 20).
 """
 
 from __future__ import annotations
 
+import time
+import uuid
+
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
+from sqlalchemy.orm import Session
 
 from app.authentication.dependencies import get_current_client
 from app.core.config import settings
+from app.database.database import get_db
 from app.database.models import Client
+from app.logging.audit import record_audit_event
 from app.providers.mock_adapter import call_mock_provider
 from app.providers.ollama_adapter import call_ollama_provider
 from app.security.dlp_engine import inspect_pii
@@ -57,6 +65,7 @@ class ChatResponse(BaseModel):
     alert_emitted: bool
     rules_applied: list[str]
     reason: str
+    request_id: str
 
 
 # ---------------------------------------------------------------------------
@@ -67,17 +76,17 @@ class ChatResponse(BaseModel):
 def chat(
     request: ChatRequest,
     client: Client = Depends(get_current_client),
+    db: Session = Depends(get_db),
 ) -> ChatResponse:
     """
-    Inspect a prompt, apply policy, call the model, inspect the response.
+    Inspect a prompt, apply policy, call the model, inspect the response,
+    and record a metadata-only audit event.
 
     Requires: X-API-Key header with a valid gateway-issued API key.
-
-    Response action:
-      - "allow"  -> prompt safe, AI response returned
-      - "redact" -> PII masked before forwarding, AI response returned
-      - "block"  -> dangerous content; 403 returned
     """
+    request_id = str(uuid.uuid4())
+    started_at = time.perf_counter()
+
     # 1. Run detection engines on the PROMPT
     secret_findings = inspect_prompt(request.prompt)
     pii_findings = inspect_pii(request.prompt)
@@ -89,6 +98,21 @@ def chat(
 
     # 3. Block the prompt if policy says so
     if decision.action == "block":
+        latency_ms = (time.perf_counter() - started_at) * 1000
+        record_audit_event(
+            db=db,
+            client_id=client.client_id,
+            action=decision.action,
+            reason=decision.reason,
+            risk_level=risk.level,
+            risk_score=risk.score,
+            findings_count=len(findings),
+            rules_applied=decision.rules_applied,
+            alert_emitted=decision.alert_emitted,
+            model=request.model,
+            latency_ms=latency_ms,
+            request_id=request_id,
+        )
         raise HTTPException(
             status_code=403,
             detail={
@@ -97,6 +121,7 @@ def chat(
                 "rules_applied": decision.rules_applied,
                 "risk_level": risk.level,
                 "risk_score": risk.score,
+                "request_id": request_id,
             },
         )
 
@@ -118,6 +143,21 @@ def chat(
         response_risk = calculate_risk(response_findings)
         response_decision = evaluate_policy(response_findings, risk=response_risk)
         if response_decision.action == "block":
+            latency_ms = (time.perf_counter() - started_at) * 1000
+            record_audit_event(
+                db=db,
+                client_id=client.client_id,
+                action="block",
+                reason="response_leak_detected",
+                risk_level=response_risk.level,
+                risk_score=response_risk.score,
+                findings_count=len(response_findings),
+                rules_applied=response_decision.rules_applied,
+                alert_emitted=response_decision.alert_emitted,
+                model=request.model,
+                latency_ms=latency_ms,
+                request_id=request_id,
+            )
             raise HTTPException(
                 status_code=502,
                 detail={
@@ -126,10 +166,28 @@ def chat(
                     "rules_applied": response_decision.rules_applied,
                     "risk_level": response_risk.level,
                     "findings_count": len(response_findings),
+                    "request_id": request_id,
                 },
             )
 
-    # 7. Return the decision + response
+    # 7. Record audit for allow / redact / alert
+    latency_ms = (time.perf_counter() - started_at) * 1000
+    record_audit_event(
+        db=db,
+        client_id=client.client_id,
+        action=decision.action,
+        reason=decision.reason,
+        risk_level=risk.level,
+        risk_score=risk.score,
+        findings_count=len(findings),
+        rules_applied=decision.rules_applied,
+        alert_emitted=decision.alert_emitted,
+        model=request.model,
+        latency_ms=latency_ms,
+        request_id=request_id,
+    )
+
+    # 8. Return the decision + response
     return ChatResponse(
         action=decision.action,
         response=provider_response.content,
@@ -139,4 +197,5 @@ def chat(
         alert_emitted=decision.alert_emitted,
         rules_applied=decision.rules_applied,
         reason=decision.reason,
+        request_id=request_id,
     )
