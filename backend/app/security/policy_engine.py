@@ -10,7 +10,7 @@ Design (paper §9 step 5, §11 policy examples):
     1. prompt-injection -> block + alert_emitted=True
     2. high-severity secret -> block (alert_emitted=False — high confidence)
     3. PII bundle (>=5) -> block + alert_emitted=True
-    4. PII combination (2-4) -> redact + alert_emitted=True
+    4. PII combination (2-4) -> tokenize + alert_emitted=True (Step 21C)
     5. single PII (1) -> allow + alert_emitted=True   [Step 21A: soft tier]
     6. high risk level (no secret/PII) -> alert + alert_emitted=True
     7. low risk -> allow
@@ -36,7 +36,7 @@ from app.security.risk_scoring import RiskAssessment, calculate_risk
 # Data model
 # ---------------------------------------------------------------------------
 
-Action = Literal["allow", "block", "redact", "alert"]
+Action = Literal["allow", "block", "redact", "tokenize", "alert"]
 
 
 @dataclass
@@ -130,12 +130,13 @@ def evaluate_policy(
             alert_emitted=True,
         )
 
-    # Rule 4: PII combination (2-4) -> redact + alert
+    # Rule 4: PII combination (2-4) -> TOKENIZE + alert (Step 21C)
+    # Was `redact` (placeholder) — now `tokenize` (reversible pseudonyms)
     if pii_n >= 2:
         return PolicyDecision(
-            action="redact",
+            action="tokenize",
             reason="pii_combination_detected",
-            rules_applied=["REDACT_ON_PII_COMBINATION"],
+            rules_applied=["TOKENIZE_ON_PII_COMBINATION"],
             risk=risk,
             findings=findings,
             alert_emitted=True,

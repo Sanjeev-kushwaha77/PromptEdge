@@ -41,6 +41,7 @@ from app.security.dlp_engine import inspect_pii
 from app.security.policy_engine import evaluate_policy
 from app.security.prompt_inspection import inspect_prompt
 from app.security.redaction import redact_findings
+from app.security.tokenization import restore_text, tokenize_text
 from app.security.response_inspection import inspect_response
 from app.security.session_tracker import get_session_pii_types, update_session_pii
 from app.security.risk_scoring import calculate_risk
@@ -163,8 +164,11 @@ def chat(
             },
         )
 
-    # 4. Prepare the prompt to forward (redact if needed)
-    if decision.action == "redact":
+    # 4. Prepare the prompt to forward (tokenize if PII combination, redact fallback)
+    token_mapping: dict[str, str] = {}
+    if decision.action == "tokenize":
+        forwarded, token_mapping = tokenize_text(request.prompt, findings)
+    elif decision.action == "redact":
         forwarded = redact_findings(request.prompt, findings)
     else:
         forwarded = request.prompt
@@ -174,6 +178,15 @@ def chat(
         provider_response = call_ollama_provider(forwarded, model=request.model)
     else:
         provider_response = call_mock_provider(forwarded)
+
+    # 5b. Restore tokens in the AI response (Step 21C)
+    # If we tokenized the prompt, restore original values in the response.
+    provider_content_final = provider_response.content
+    if token_mapping:
+        provider_content_final = restore_text(provider_response.content, token_mapping)
+
+    # 6. Inspect the AI RESPONSE (paper §3.1 Objective 5)
+    response_findings = inspect_response(provider_content_final)
 
     # 6. Inspect the AI RESPONSE (paper §3.1 Objective 5)
     response_findings = inspect_response(provider_response.content)
@@ -228,7 +241,7 @@ def chat(
     # 8. Return the decision + response
     return ChatResponse(
         action=decision.action,
-        response=provider_response.content,
+        response=provider_content_final,
         findings_count=len(findings),
         risk_level=risk.level,
         risk_score=risk.score,

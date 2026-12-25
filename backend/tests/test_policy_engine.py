@@ -100,21 +100,21 @@ def test_single_pii_allows_with_alert():
     assert "ALLOW_WITH_ALERT_ON_SINGLE_PII" in decision.rules_applied
 
 
-def test_two_pii_redacts_and_alerts():
-    """Step 21A: 2-4 PII -> redact + alert."""
+def test_two_pii_tokenizes_and_alerts():
+    """Step 21C: 2-4 PII -> tokenize + alert (was redact)."""
     decision = evaluate_policy([_pii_finding(), _pii_finding("PII_PHONE")])
-    assert decision.action == "redact"
+    assert decision.action == "tokenize"
     assert decision.alert_emitted is True
     assert decision.reason == "pii_combination_detected"
-    assert "REDACT_ON_PII_COMBINATION" in decision.rules_applied
+    assert "TOKENIZE_ON_PII_COMBINATION" in decision.rules_applied
 
 
-def test_four_pii_redacts_and_alerts():
-    """Step 21A: 4 PII -> still redact + alert."""
+def test_four_pii_tokenizes_and_alerts():
+    """Step 21C: 4 PII -> still tokenize + alert (was redact)."""
     findings = [_pii_finding("PII_EMAIL"), _pii_finding("PII_PHONE"),
                 _pii_finding("PII_PERSON_NAME"), _pii_finding("PII_IP_ADDRESS")]
     decision = evaluate_policy(findings)
-    assert decision.action == "redact"
+    assert decision.action == "tokenize"
     assert decision.alert_emitted is True
 
 
