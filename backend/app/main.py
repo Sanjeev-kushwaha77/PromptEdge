@@ -11,7 +11,9 @@ Docs:
 
 from fastapi import FastAPI
 
+from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
+from app.api.clients import router as clients_router
 from app.core.config import settings
 
 app = FastAPI(
@@ -21,8 +23,9 @@ app = FastAPI(
     debug=settings.app_debug,
 )
 
-# Include the chat router (POST /api/chat)
 app.include_router(chat_router)
+app.include_router(auth_router)
+app.include_router(clients_router)
 
 
 @app.get("/health")

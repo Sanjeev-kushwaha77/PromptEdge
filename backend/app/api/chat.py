@@ -16,15 +16,17 @@ Pipeline:
            alert  -> forward + emit async alert
       -> response_inspection (secret + PII + injection on AI output)
 
-Auth, audit logging, database persistence come in later steps.
+Auth: X-API-Key header required (Step 19).
 """
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.authentication.dependencies import get_current_client
 from app.core.config import settings
+from app.database.models import Client
 from app.providers.mock_adapter import call_mock_provider
 from app.providers.ollama_adapter import call_ollama_provider
 from app.security.dlp_engine import inspect_pii
@@ -62,9 +64,14 @@ class ChatResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 @router.post("/chat", response_model=ChatResponse)
-def chat(request: ChatRequest) -> ChatResponse:
+def chat(
+    request: ChatRequest,
+    client: Client = Depends(get_current_client),
+) -> ChatResponse:
     """
     Inspect a prompt, apply policy, call the model, inspect the response.
+
+    Requires: X-API-Key header with a valid gateway-issued API key.
 
     Response action:
       - "allow"  -> prompt safe, AI response returned

@@ -1,35 +1,64 @@
 """
 Tests: /api/chat endpoint — end-to-end gateway pipeline.
 
-Verifies the full flow:
-    prompt -> inspection -> risk -> policy -> action -> response
-
-Maps to paper claims:
-  §9: step-by-step gateway behavior
-  §11: policy actions (allow / block / redact)
-  §3.1 Objective 3: enforce security policies
-  v2: alert_emitted on medium-risk decisions (FP mitigation)
-
-Note: first test in this file will be ~1-2s slower because Presidio
-loads spaCy on first call (singleton after that).
+NOTE: /api/chat now requires X-API-Key (Step 19).
+These tests use a fixture that creates a test client in the DB and
+provides its API key via the `auth_headers` fixture.
 """
 
+import pytest
 from fastapi.testclient import TestClient
 
+from app.authentication.security import generate_api_key, hash_api_key
+from app.core.config import settings
+from app.database.database import SessionLocal
+from app.database.models import Client
 from app.main import app
 
 client = TestClient(app)
+
+
+@pytest.fixture(autouse=True)
+def _force_mock_provider(monkeypatch):
+    """Force AI_PROVIDER=mock in every chat test — tests never hit Ollama."""
+    monkeypatch.setattr(settings, "ai_provider", "mock")
+
+
+@pytest.fixture
+def auth_headers():
+    """
+    Create a test client in DB with a unique client_id, return X-API-Key header.
+
+    client_id is derived from the random key prefix so repeated test runs
+    don't collide on the unique constraint.
+    """
+    raw_key = generate_api_key()
+    db = SessionLocal()
+    try:
+        test_client = Client(
+            client_id=f"pytest-{raw_key[:16]}",
+            name="Pytest Client",
+            api_key_hash=hash_api_key(raw_key),
+            allowed_models="*",
+            is_active=True,
+        )
+        db.add(test_client)
+        db.commit()
+    finally:
+        db.close()
+    return {"X-API-Key": raw_key}
 
 
 # ---------------------------------------------------------------------------
 # Allow path
 # ---------------------------------------------------------------------------
 
-def test_safe_prompt_is_allowed():
+def test_safe_prompt_is_allowed(auth_headers):
     """A normal business prompt should be allowed with a mock response."""
     response = client.post(
         "/api/chat",
         json={"prompt": "What is the weather in Mumbai tomorrow?"},
+        headers=auth_headers,
     )
 
     assert response.status_code == 200
@@ -45,11 +74,12 @@ def test_safe_prompt_is_allowed():
 # Block path (secret)
 # ---------------------------------------------------------------------------
 
-def test_secret_prompt_is_blocked():
+def test_secret_prompt_is_blocked(auth_headers):
     """A prompt containing an API key should be blocked with 403."""
     response = client.post(
         "/api/chat",
         json={"prompt": "Use this key: sk-" + "a" * 30},
+        headers=auth_headers,
     )
 
     assert response.status_code == 403
@@ -63,11 +93,12 @@ def test_secret_prompt_is_blocked():
 # Redact path (PII) + async alert flag
 # ---------------------------------------------------------------------------
 
-def test_pii_prompt_is_redacted_and_emits_alert():
+def test_pii_prompt_is_redacted_and_emits_alert(auth_headers):
     """A prompt with PII should be redacted and flag an async alert."""
     response = client.post(
         "/api/chat",
         json={"prompt": "Contact me at john.doe@example.com please"},
+        headers=auth_headers,
     )
 
     assert response.status_code == 200
@@ -75,7 +106,6 @@ def test_pii_prompt_is_redacted_and_emits_alert():
     assert data["action"] == "redact"
     assert data["alert_emitted"] is True
     assert "REDACT_ON_PII" in data["rules_applied"]
-    # The mock response should reflect the redacted text, not the raw email
     assert data["response"] is not None
     assert "john.doe@example.com" not in data["response"]
 
@@ -84,15 +114,23 @@ def test_pii_prompt_is_redacted_and_emits_alert():
 # Validation errors
 # ---------------------------------------------------------------------------
 
-def test_empty_prompt_returns_422():
+def test_empty_prompt_returns_422(auth_headers):
     """Empty prompt fails Pydantic validation (min_length=1)."""
-    response = client.post("/api/chat", json={"prompt": ""})
+    response = client.post(
+        "/api/chat",
+        json={"prompt": ""},
+        headers=auth_headers,
+    )
     assert response.status_code == 422
 
 
-def test_too_long_prompt_returns_422():
+def test_too_long_prompt_returns_422(auth_headers):
     """Prompt over 10000 chars fails Pydantic validation (max_length)."""
-    response = client.post("/api/chat", json={"prompt": "a" * 10001})
+    response = client.post(
+        "/api/chat",
+        json={"prompt": "a" * 10001},
+        headers=auth_headers,
+    )
     assert response.status_code == 422
 
 
@@ -100,11 +138,12 @@ def test_too_long_prompt_returns_422():
 # Response shape
 # ---------------------------------------------------------------------------
 
-def test_response_shape_has_required_fields():
+def test_response_shape_has_required_fields(auth_headers):
     """Allowed response should carry all documented fields."""
     response = client.post(
         "/api/chat",
         json={"prompt": "Hello there"},
+        headers=auth_headers,
     )
 
     assert response.status_code == 200
@@ -126,7 +165,8 @@ def test_response_shape_has_required_fields():
 # ---------------------------------------------------------------------------
 # Response-leak path (Step 15)
 # ---------------------------------------------------------------------------
-def test_response_leak_returns_502(monkeypatch):
+
+def test_response_leak_returns_502(monkeypatch, auth_headers):
     """
     If the AI response leaks a secret, the gateway must block it with 502.
 
@@ -149,6 +189,7 @@ def test_response_leak_returns_502(monkeypatch):
     response = client.post(
         "/api/chat",
         json={"prompt": "Tell me something safe"},
+        headers=auth_headers,
     )
 
     assert response.status_code == 502
