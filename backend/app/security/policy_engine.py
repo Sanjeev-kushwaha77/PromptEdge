@@ -5,30 +5,22 @@ Maps detection findings + risk assessment into a concrete action:
     allow / block / redact / alert
 
 Design (paper §9 step 5, §11 policy examples):
-- Policy is rule-based and configurable (not hardcoded to one action)
-- Decision carries a reason and the rule IDs applied (auditable)
-- Separation: risk_scoring.py assesses risk; this module decides action
-- Default policy:
-    * prompt-injection -> block (attack attempt, + async alert)
-    * high-severity secret -> block (high-confidence)
-    * medium risk (PII)    -> redact + async alert
-    * low risk             -> allow
+- Rule-based, configurable, auditable
+- Precedence (tested):
+    1. prompt-injection -> block + alert_emitted=True
+    2. high-severity secret -> block (alert_emitted=False — high confidence)
+    3. PII bundle (>=5) -> block + alert_emitted=True
+    4. PII combination (2-4) -> redact + alert_emitted=True
+    5. single PII (1) -> allow + alert_emitted=True   [Step 21A: soft tier]
+    6. high risk level (no secret/PII) -> alert + alert_emitted=True
+    7. low risk -> allow
 
-False-positive mitigation (v2):
-- When a decision is made on medium/uncertain grounds (redact, alert,
-  or prompt-injection block), we ALSO mark alert_emitted=True.
-- This emits an asynchronous alert event for analyst review (dashboard /
-  Wazuh), without blocking the request path.
-- Rationale: a wrongly-redacted or wrongly-blocked request can be
-  investigated and the rule tuned, without adding user-visible latency.
-  This is deferred human review, not synchronous human-in-the-loop.
-
-Precedence (important — tested):
-    1. prompt-injection  -> block + alert_emitted=True
-    2. high-severity secret -> block (alert_emitted=False)
-    3. PII -> redact + alert_emitted=True
-    4. high risk without secret/PII/injection -> alert + alert_emitted=True
-    5. low risk -> allow
+Step 21A note:
+- Single PII is now `allow` + alert (was `redact`). Rationale: one soft
+  identifier (one email, one name) is normal business context; we audit
+  it for deferred analyst review rather than blocking/redacting.
+- 5+ PII findings -> `block` (strict): an identifying bundle is treated
+  as high-risk, even before tokenization (Step 21C).
 """
 
 from __future__ import annotations
@@ -56,8 +48,6 @@ class PolicyDecision:
     rules_applied: List[str] = field(default_factory=list)
     risk: RiskAssessment | None = None
     findings: List[Finding] = field(default_factory=list)
-
-    # v2: asynchronous alert flag (deferred analyst review, no blocking)
     alert_emitted: bool = False
 
 
@@ -79,6 +69,10 @@ def _has_secret(findings: List[Finding]) -> bool:
 
 def _has_prompt_injection(findings: List[Finding]) -> bool:
     return any(f.type == "prompt_injection" for f in findings)
+
+
+def _pii_count(findings: List[Finding]) -> int:
+    return sum(1 for f in findings if f.type == "pii")
 
 
 # ---------------------------------------------------------------------------
@@ -124,18 +118,41 @@ def evaluate_policy(
             alert_emitted=False,
         )
 
-    # Rule 3: PII (medium) -> redact and forward; also emit async alert
-    if _has_pii(findings):
+    # Rule 3: PII bundle (>=5) -> block (strict) + alert
+    pii_n = _pii_count(findings)
+    if pii_n >= 5:
         return PolicyDecision(
-            action="redact",
-            reason="pii_detected",
-            rules_applied=["REDACT_ON_PII"],
+            action="block",
+            reason="pii_bundle_detected",
+            rules_applied=["BLOCK_ON_PII_BUNDLE"],
             risk=risk,
             findings=findings,
             alert_emitted=True,
         )
 
-    # Rule 4: high risk level but no injection/secret/PII
+    # Rule 4: PII combination (2-4) -> redact + alert
+    if pii_n >= 2:
+        return PolicyDecision(
+            action="redact",
+            reason="pii_combination_detected",
+            rules_applied=["REDACT_ON_PII_COMBINATION"],
+            risk=risk,
+            findings=findings,
+            alert_emitted=True,
+        )
+
+    # Rule 5: single PII (1) -> allow + alert (soft tier, Step 21A)
+    if pii_n == 1:
+        return PolicyDecision(
+            action="allow",
+            reason="single_pii_detected",
+            rules_applied=["ALLOW_WITH_ALERT_ON_SINGLE_PII"],
+            risk=risk,
+            findings=findings,
+            alert_emitted=True,
+        )
+
+    # Rule 6: high risk level (no secret/PII) -> alert
     if risk.level == "high":
         return PolicyDecision(
             action="alert",
@@ -146,7 +163,7 @@ def evaluate_policy(
             alert_emitted=True,
         )
 
-    # Rule 5: low risk -> allow
+    # Rule 7: low risk -> allow
     return PolicyDecision(
         action="allow",
         reason="no_risky_findings",

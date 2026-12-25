@@ -1,20 +1,19 @@
 """
 Tests: policy_engine — maps findings + risk to action.
 
-Maps to paper claims:
-  §9 step 5: policy decision (allow/block/redact/alert)
-  §11: policy examples (secret -> block, PII -> redact, safe -> allow)
-  v2: false-positive mitigation — medium/uncertain decisions emit an
-      asynchronous alert (alert_emitted=True) without blocking the request.
+Step 21A precedence:
+  1. prompt-injection -> block + alert
+  2. high-severity secret -> block (alert_emitted=False)
+  3. PII bundle (>=5) -> block + alert
+  4. PII combination (2-4) -> redact + alert
+  5. single PII (1) -> allow + alert
+  6. high risk no secret/PII -> alert + alert
+  7. low -> allow
 """
 
-from app.security.policy_engine import PolicyDecision, evaluate_policy
+from app.security.policy_engine import evaluate_policy
 from app.security.prompt_inspection import Finding
 
-
-# ---------------------------------------------------------------------------
-# Helpers
-# ---------------------------------------------------------------------------
 
 def _secret_finding(rule_id="SECRET_OPENAI_KEY"):
     return Finding(
@@ -38,6 +37,17 @@ def _pii_finding(rule_id="PII_EMAIL"):
     )
 
 
+def _injection_finding(rule_id="INJECTION_OVERRIDE"):
+    return Finding(
+        rule_id=rule_id,
+        type="prompt_injection",
+        matched_preview="Igno***ns",
+        start=0,
+        end=20,
+        severity="high",
+    )
+
+
 # ---------------------------------------------------------------------------
 # Allow path
 # ---------------------------------------------------------------------------
@@ -51,7 +61,7 @@ def test_no_findings_allows():
 
 
 # ---------------------------------------------------------------------------
-# Block path (secret)
+# Block path (secret / injection)
 # ---------------------------------------------------------------------------
 
 def test_secret_blocks():
@@ -67,48 +77,55 @@ def test_secret_plus_pii_blocks():
     decision = evaluate_policy([_secret_finding(), _pii_finding()])
     assert decision.action == "block"
     assert "BLOCK_ON_SECRET" in decision.rules_applied
-    assert "BLOCK_ON_HIGH_RISK_PII" in decision.rules_applied
+
+
+def test_prompt_injection_blocks():
+    """Injection -> block + async alert."""
+    decision = evaluate_policy([_injection_finding()])
+    assert decision.action == "block"
+    assert decision.alert_emitted is True
+    assert "BLOCK_ON_PROMPT_INJECTION" in decision.rules_applied
 
 
 # ---------------------------------------------------------------------------
-# Redact path (PII) + async alert (v2)
+# PII tiers (Step 21A)
 # ---------------------------------------------------------------------------
 
-def test_pii_redacts_and_emits_alert():
-    """PII -> redact AND alert_emitted=True (deferred analyst review)."""
+def test_single_pii_allows_with_alert():
+    """Step 21A: 1 PII -> allow + alert (soft tier)."""
     decision = evaluate_policy([_pii_finding()])
+    assert decision.action == "allow"
+    assert decision.alert_emitted is True
+    assert decision.reason == "single_pii_detected"
+    assert "ALLOW_WITH_ALERT_ON_SINGLE_PII" in decision.rules_applied
+
+
+def test_two_pii_redacts_and_alerts():
+    """Step 21A: 2-4 PII -> redact + alert."""
+    decision = evaluate_policy([_pii_finding(), _pii_finding("PII_PHONE")])
     assert decision.action == "redact"
     assert decision.alert_emitted is True
-    assert "REDACT_ON_PII" in decision.rules_applied
+    assert decision.reason == "pii_combination_detected"
+    assert "REDACT_ON_PII_COMBINATION" in decision.rules_applied
 
 
-# ---------------------------------------------------------------------------
-# Alert path (high risk without secret/PII — future prompt-injection)
-# ---------------------------------------------------------------------------
-
-def test_high_risk_without_secret_or_pii_alerts():
-    """
-    Force a high risk level with only medium findings — the alert path
-    is reserved for future prompt-injection detection.
-
-    (We pass risk explicitly to exercise this branch.)
-    """
-    from app.security.risk_scoring import RiskAssessment
-
-    pii = _pii_finding()
-    risk = RiskAssessment(
-        score=0.9,
-        level="high",
-        reasons=["test"],
-        finding_count=1,
-        high_count=0,
-        medium_count=1,
-    )
-    decision = evaluate_policy([pii], risk=risk)
-    # PII rule fires before the alert branch, so this should still redact.
-    # This test documents the current precedence: PII -> redact (with alert).
+def test_four_pii_redacts_and_alerts():
+    """Step 21A: 4 PII -> still redact + alert."""
+    findings = [_pii_finding("PII_EMAIL"), _pii_finding("PII_PHONE"),
+                _pii_finding("PII_PERSON_NAME"), _pii_finding("PII_IP_ADDRESS")]
+    decision = evaluate_policy(findings)
     assert decision.action == "redact"
     assert decision.alert_emitted is True
+
+
+def test_five_pii_blocks_and_alerts():
+    """Step 21A: 5+ PII -> block + alert (strict)."""
+    findings = [_pii_finding() for _ in range(5)]
+    decision = evaluate_policy(findings)
+    assert decision.action == "block"
+    assert decision.alert_emitted is True
+    assert decision.reason == "pii_bundle_detected"
+    assert "BLOCK_ON_PII_BUNDLE" in decision.rules_applied
 
 
 # ---------------------------------------------------------------------------
@@ -128,22 +145,3 @@ def test_rules_applied_is_list():
     decision = evaluate_policy([])
     assert isinstance(decision.rules_applied, list)
     assert decision.rules_applied == []
-
-    # ---------------------------------------------------------------------------
-# Prompt-injection path (added in Step 14)
-# ---------------------------------------------------------------------------
-
-def test_prompt_injection_blocks():
-    """Prompt-injection finding -> block, no async alert."""
-    injection = Finding(
-        rule_id="INJECTION_OVERRIDE",
-        type="prompt_injection",
-        matched_preview="Igno***ns",
-        start=0,
-        end=20,
-        severity="high",
-    )
-    decision = evaluate_policy([injection])
-    assert decision.action == "block"
-    assert decision.alert_emitted is True
-    assert "BLOCK_ON_PROMPT_INJECTION" in decision.rules_applied

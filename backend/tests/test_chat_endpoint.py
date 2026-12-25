@@ -93,8 +93,11 @@ def test_secret_prompt_is_blocked(auth_headers):
 # Redact path (PII) + async alert flag
 # ---------------------------------------------------------------------------
 
-def test_pii_prompt_is_redacted_and_emits_alert(auth_headers):
-    """A prompt with PII should be redacted and flag an async alert."""
+def test_single_pii_prompt_is_allowed_with_alert(auth_headers):
+    """
+    Step 21A: a prompt with ONE email -> allow + alert (single soft identifier).
+    AI response is returned; alert_emitted is True.
+    """
     response = client.post(
         "/api/chat",
         json={"prompt": "Contact me at john.doe@example.com please"},
@@ -103,12 +106,10 @@ def test_pii_prompt_is_redacted_and_emits_alert(auth_headers):
 
     assert response.status_code == 200
     data = response.json()
-    assert data["action"] == "redact"
+    assert data["action"] == "allow"
     assert data["alert_emitted"] is True
-    assert "REDACT_ON_PII" in data["rules_applied"]
+    assert data["reason"] == "single_pii_detected"
     assert data["response"] is not None
-    assert "john.doe@example.com" not in data["response"]
-
 
 # ---------------------------------------------------------------------------
 # Validation errors

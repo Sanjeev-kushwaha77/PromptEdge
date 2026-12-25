@@ -133,8 +133,11 @@ def test_block_creates_audit_row(auth_headers):
 # redact path (PII)
 # ---------------------------------------------------------------------------
 
-def test_redact_creates_audit_row_with_alert_flag(auth_headers):
-    """A PII prompt creates a redact audit row with alert_emitted=True."""
+def test_single_pii_creates_allow_audit_row_with_alert(auth_headers):
+    """
+    Step 21A: a prompt with ONE email -> allow + alert; audit row has
+    action='allow', alert_emitted=True, reason='single_pii_detected'.
+    """
     headers = {"X-API-Key": auth_headers["X-API-Key"]}
     client_id = auth_headers["client_id"]
 
@@ -145,14 +148,14 @@ def test_redact_creates_audit_row_with_alert_flag(auth_headers):
     )
     assert response.status_code == 200
     data = response.json()
-    assert data["action"] == "redact"
+    assert data["action"] == "allow"
     assert data["alert_emitted"] is True
 
     row = _latest_audit_for(client_id)
     assert row is not None
-    assert row.action == "redact"
+    assert row.action == "allow"
     assert row.alert_emitted is True
-    assert "REDACT_ON_PII" in row.rules_applied
+    assert "ALLOW_WITH_ALERT_ON_SINGLE_PII" in row.rules_applied
 
 
 # ---------------------------------------------------------------------------
