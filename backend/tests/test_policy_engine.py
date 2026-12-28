@@ -13,6 +13,13 @@ Step 21A precedence:
 
 from app.security.policy_engine import evaluate_policy
 from app.security.prompt_inspection import Finding
+import pytest
+from app.core.config import settings
+@pytest.fixture(autouse=True)
+def _force_mock_provider(monkeypatch):
+    """Force AI_PROVIDER=mock in every policy test — provider-trust tests
+    explicitly override when needed."""
+    monkeypatch.setattr(settings, "ai_provider", "mock")
 
 
 def _secret_finding(rule_id="SECRET_OPENAI_KEY"):

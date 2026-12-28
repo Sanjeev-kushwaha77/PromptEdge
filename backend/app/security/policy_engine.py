@@ -10,7 +10,8 @@ Design (paper §9 step 5, §11 policy examples):
     1. prompt-injection -> block + alert_emitted=True
     2. high-severity secret -> block (alert_emitted=False — high confidence)
     3. PII bundle (>=5) -> block + alert_emitted=True
-    4. PII combination (2-4) -> tokenize + alert_emitted=True (Step 21C)
+    4. PII combination (2-4) -> tokenize + alert (cloud/mock)
+                              -> allow + alert (local ollama — Step 21D)
     5. single PII (1) -> allow + alert_emitted=True   [Step 21A: soft tier]
     6. high risk level (no secret/PII) -> alert + alert_emitted=True
     7. low risk -> allow
@@ -30,6 +31,7 @@ from typing import List, Literal
 
 from app.security.prompt_inspection import Finding
 from app.security.risk_scoring import RiskAssessment, calculate_risk
+from app.core.config import settings
 
 
 # ---------------------------------------------------------------------------
@@ -130,9 +132,21 @@ def evaluate_policy(
             alert_emitted=True,
         )
 
-    # Rule 4: PII combination (2-4) -> TOKENIZE + alert (Step 21C)
-    # Was `redact` (placeholder) — now `tokenize` (reversible pseudonyms)
+    # Rule 4: PII combination (2-4) — Step 21C + 21D
+    # Provider-trust-aware:
+    # - Local (ollama): data stays in perimeter -> allow + alert (no tokenize)
+    # - Cloud/mock (untrusted): data leaves -> tokenize + alert
     if pii_n >= 2:
+        is_local_provider = settings.ai_provider == "ollama"
+        if is_local_provider:
+            return PolicyDecision(
+                action="allow",
+                reason="pii_combination_local_provider",
+                rules_applied=["ALLOW_ON_PII_COMBINATION_LOCAL_PROVIDER"],
+                risk=risk,
+                findings=findings,
+                alert_emitted=True,
+            )
         return PolicyDecision(
             action="tokenize",
             reason="pii_combination_detected",
