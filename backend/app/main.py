@@ -16,6 +16,7 @@ from app.api.chat import router as chat_router
 from app.api.clients import router as clients_router
 from app.api.events import router as events_router
 from app.api.exceptions_api import router as exceptions_router
+from app.api.stats import router as stats_router
 from app.core.config import settings
 
 app = FastAPI(
@@ -30,6 +31,7 @@ app.include_router(auth_router)
 app.include_router(clients_router)
 app.include_router(events_router)
 app.include_router(exceptions_router)
+app.include_router(stats_router)
 
 
 @app.get("/health")
