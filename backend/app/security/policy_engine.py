@@ -32,6 +32,8 @@ from typing import List, Literal
 from app.security.prompt_inspection import Finding
 from app.security.risk_scoring import RiskAssessment, calculate_risk
 from app.core.config import settings
+from app.security.exceptions import find_active_exception
+from app.security.exceptions import find_active_exception
 
 
 # ---------------------------------------------------------------------------
@@ -51,6 +53,8 @@ class PolicyDecision:
     risk: RiskAssessment | None = None
     findings: List[Finding] = field(default_factory=list)
     alert_emitted: bool = False
+    exceptions_applied: List[str] = field(default_factory=list)
+    
 
 
 # ---------------------------------------------------------------------------
@@ -76,6 +80,52 @@ def _has_prompt_injection(findings: List[Finding]) -> bool:
 def _pii_count(findings: List[Finding]) -> int:
     return sum(1 for f in findings if f.type == "pii")
 
+# Rules that are exception-able (analyst can create a scoped exception).
+# SECRETS and INJECTION are NEVER excepted — they always block.
+_EXCEPTABLE_RULES = {
+    "TOKENIZE_ON_PII_COMBINATION",
+    "BLOCK_ON_PII_BUNDLE",
+    "BLOCK_ON_SESSION_PII_BUNDLE",
+}
+
+
+def _try_apply_exception(
+    decision: PolicyDecision,
+    db,
+    client_id: str | None,
+) -> PolicyDecision:
+    """
+    If any rule in decision.rules_applied has an active exception for
+    client_id, override decision to allow + alert_emitted + record
+    exceptions_applied.
+
+    Only runs when `db` and `client_id` are provided and when decision
+    is NOT already allow.
+    """
+    if not db or not client_id or decision.action == "allow":
+        return decision
+
+    applied: List[str] = []
+    for rule_id in decision.rules_applied:
+        if rule_id not in _EXCEPTABLE_RULES:
+            continue
+        exc = find_active_exception(db, client_id, rule_id)
+        if exc is not None:
+            applied.append(rule_id)
+
+    if not applied:
+        return decision
+
+    return PolicyDecision(
+        action="allow",
+        reason="exception_applied",
+        rules_applied=decision.rules_applied,
+        risk=decision.risk,
+        findings=decision.findings,
+        alert_emitted=True,
+        exceptions_applied=applied,
+    )
+
 
 # ---------------------------------------------------------------------------
 # Public API
@@ -84,6 +134,8 @@ def _pii_count(findings: List[Finding]) -> int:
 def evaluate_policy(
     findings: List[Finding],
     risk: RiskAssessment | None = None,
+    db=None,
+    client_id: str | None = None,
 ) -> PolicyDecision:
     """
     Decide an action for the given findings.
@@ -186,4 +238,60 @@ def evaluate_policy(
         risk=risk,
         findings=findings,
         alert_emitted=False,
+    )
+    # NOTE: we return above for each branch. The exception override is
+    # applied in chat.py AFTER evaluate_policy returns, by calling
+    # _try_apply_exception (or via a wrapper). We do NOT apply it here
+    # because each branch has its own return statement.
+
+    # ---------------------------------------------------------------------------
+# Exception override (Step 22) — applied in chat.py after evaluate_policy
+# ---------------------------------------------------------------------------
+
+# Rules that can be excepted by an analyst's scoped exception.
+# Secrets and injection are NEVER excepted — they always block.
+_EXCEPTABLE_RULES = {
+    "TOKENIZE_ON_PII_COMBINATION",
+    "BLOCK_ON_PII_BUNDLE",
+    "BLOCK_ON_SESSION_PII_BUNDLE",
+}
+
+
+def _try_apply_exception(
+    decision: PolicyDecision,
+    db,
+    client_id: str | None,
+) -> PolicyDecision:
+    """
+    Check if any applied rule has an active, non-expired exception for
+    this client. If so, override the decision to allow + alert.
+
+    Only exceptions in _EXCEPTABLE_RULES are honored. Secrets/injection
+    rules are never excepted — they always block.
+
+    Returns a new PolicyDecision with exceptions_applied populated,
+    or the original decision if no exception applies.
+    """
+    if not db or not client_id or decision.action == "allow":
+        return decision
+
+    applied: List[str] = []
+    for rule_id in decision.rules_applied:
+        if rule_id not in _EXCEPTABLE_RULES:
+            continue
+        exc = find_active_exception(db, client_id, rule_id)
+        if exc is not None:
+            applied.append(rule_id)
+
+    if not applied:
+        return decision
+
+    return PolicyDecision(
+        action="allow",
+        reason="exception_applied",
+        rules_applied=decision.rules_applied,
+        risk=decision.risk,
+        findings=decision.findings,
+        alert_emitted=True,
+        exceptions_applied=applied,
     )

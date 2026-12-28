@@ -38,7 +38,7 @@ from app.logging.audit import record_audit_event
 from app.providers.mock_adapter import call_mock_provider
 from app.providers.ollama_adapter import call_ollama_provider
 from app.security.dlp_engine import inspect_pii
-from app.security.policy_engine import evaluate_policy
+from app.security.policy_engine import _try_apply_exception, evaluate_policy
 from app.security.prompt_inspection import inspect_prompt
 from app.security.redaction import redact_findings
 from app.security.tokenization import restore_text, tokenize_text
@@ -115,6 +115,7 @@ def chat(
     # 2. Risk + policy decision
     risk = calculate_risk(findings)
     decision = evaluate_policy(findings, risk=risk)
+    decision = _try_apply_exception(decision, db=db, client_id=client.client_id)
 
     # 2b. Session bundle override (Step 21B):
     # If the SESSION has accumulated 3+ distinct PII types, block even if

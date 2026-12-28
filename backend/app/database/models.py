@@ -148,6 +148,10 @@ class AuditEvent(Base):
     # Correlation id (to join prompt-side and response-side events later)
     request_id: Mapped[str | None] = mapped_column(String(64), index=True, nullable=True)
 
+        # Analyst review (Step 22) — nullable until reviewed
+    analyst_verdict: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    analyst_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+
     # ---------------------------------------------------------------------------
 # Session — tracks PII types seen across prompts in one chat session
 # ---------------------------------------------------------------------------
@@ -177,3 +181,33 @@ class Session(Base):
     last_seen: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, index=True
     )
+
+    # ---------------------------------------------------------------------------
+# PolicyException — scoped, expiring false-positive exceptions (Step 22)
+# ---------------------------------------------------------------------------
+
+class PolicyException(Base):
+    """
+    A scoped, expiring allowlist exception created when an analyst marks
+    a finding as a false positive.
+
+    Scope:
+    - client_id: exception only applies to this client
+    - rule_id:   exception only applies to this specific rule (e.g. BLOCK_ON_SECRET)
+    - expires_at: exception expires after N days — analyst must re-approve
+    - created_by: which admin user created the exception (audit trail)
+
+    Policy engine checks exceptions before deciding (Step 22-2).
+    """
+
+    __tablename__ = "policy_exceptions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    client_id: Mapped[str] = mapped_column(String(64), index=True, nullable=False)
+    rule_id: Mapped[str] = mapped_column(String(128), index=True, nullable=False)
+    reason: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_by: Mapped[str | None] = mapped_column(String(64), nullable=True)
+
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
