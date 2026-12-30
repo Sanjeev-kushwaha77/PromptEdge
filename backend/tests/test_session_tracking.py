@@ -24,7 +24,7 @@ from fastapi.testclient import TestClient
 from app.authentication.security import generate_api_key, hash_api_key
 from app.core.config import settings
 from app.database.database import SessionLocal
-from app.database.models import Client, Session as SessionModel
+from app.database.models import AuditEvent, Client, Session as SessionModel
 from app.main import app
 
 client = TestClient(app)
@@ -61,9 +61,10 @@ def auth_headers():
         db.close()
     yield {"X-API-Key": raw_key, "client_id": client_id}
 
-    # Cleanup
+    # Cleanup — client + its audit events
     db = SessionLocal()
     try:
+        db.query(AuditEvent).filter(AuditEvent.client_id == client_id).delete()
         db.query(Client).filter(Client.client_id == client_id).delete()
         db.commit()
     finally:

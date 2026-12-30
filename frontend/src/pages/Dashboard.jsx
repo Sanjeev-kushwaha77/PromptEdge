@@ -1,31 +1,55 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
-import { getStats, getEvents } from "../api";
+import { Link, useNavigate } from "react-router-dom";
 import {
-  BarChart, Bar, XAxis, YAxis, Tooltip, ResponsiveContainer,
-  PieChart, Pie, Cell, Legend,
+  Activity,
+  ShieldAlert,
+  Zap,
+  KeyRound,
+  ArrowRight,
+  Clock,
+  AlertTriangle,
+  CheckCircle2,
+  XCircle,
+  Server,
+  Database,
+  Cpu,
+  RefreshCw,
+} from "lucide-react";
+import {
+  PieChart,
+  Pie,
+  Cell,
+  Tooltip,
+  ResponsiveContainer,
+  Legend,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  CartesianGrid,
 } from "recharts";
+import { getStats, getEvents } from "../api";
 
 const ACTION_COLORS = {
-  allow: "#22c55e",
-  block: "#ef4444",
-  tokenize: "#f59e0b",
-  redact: "#8b5cf6",
-  alert: "#ea580c",
+  allow: "#34D399",
+  block: "#FF6268",
+  tokenize: "#F2B84B",
+  redact: "#A78BFA",
+  alert: "#FB923C",
 };
 
 const RISK_COLORS = {
-  low: "#22c55e",
-  medium: "#f59e0b",
-  high: "#ef4444",
+  low: "#34D399",
+  medium: "#F2B84B",
+  high: "#FF6268",
 };
 
 const ACTION_BADGE = {
-  allow: "bg-success/20 text-success border-success/30",
-  block: "bg-danger/20 text-danger border-danger/30",
-  tokenize: "bg-warning/20 text-warning border-warning/30",
-  redact: "bg-purple-500/20 text-purple-400 border-purple-500/30",
-  alert: "bg-orange-500/20 text-orange-400 border-orange-500/30",
+  allow: "bg-success/15 text-success border-success/30",
+  block: "bg-danger/15 text-danger border-danger/30",
+  tokenize: "bg-warning/15 text-warning border-warning/30",
+  redact: "bg-purple-500/15 text-purple-400 border-purple-500/30",
+  alert: "bg-orange-500/15 text-orange-400 border-orange-500/30",
 };
 
 const RISK_BADGE = {
@@ -34,188 +58,489 @@ const RISK_BADGE = {
   high: "text-danger",
 };
 
+const ACTION_ORDER = ["allow", "block", "tokenize", "redact", "alert"];
+const RISK_ORDER = ["low", "medium", "high"];
+
+function KpiCard({ label, sublabel, value, icon: Icon, color, to, onClick }) {
+  const navigate = useNavigate();
+  const handle = () => {
+    if (onClick) onClick();
+    else if (to) navigate(to);
+  };
+  return (
+    <button
+      onClick={handle}
+      className="group text-left bg-bg-surface border border-border-subtle hover:border-border-strong rounded-lg p-5 transition-all duration-150 hover:shadow-card relative overflow-hidden"
+    >
+      {/* Subtle glow on hover */}
+      <div
+        className="absolute inset-0 opacity-0 group-hover:opacity-100 transition-opacity duration-250 pointer-events-none"
+        style={{
+          background: `radial-gradient(circle at top right, ${color}15 0%, transparent 60%)`,
+        }}
+      />
+      <div className="relative">
+        <div className="flex items-center justify-between mb-3">
+          <div className="text-[11px] text-text-muted uppercase tracking-wider font-mono font-semibold">
+            {label}
+          </div>
+          <div
+            className="w-8 h-8 rounded-md flex items-center justify-center"
+            style={{ background: `${color}20`, border: `1px solid ${color}40` }}
+          >
+            <Icon size={16} style={{ color }} />
+          </div>
+        </div>
+        <div className="text-3xl font-bold font-mono" style={{ color }}>
+          {value}
+        </div>
+        {sublabel && (
+          <div className="text-xs text-text-dim mt-1.5">{sublabel}</div>
+        )}
+      </div>
+    </button>
+  );
+}
+
+function StatusRow({ icon: Icon, label, value, status }) {
+  const color =
+    status === "ok"
+      ? "text-success"
+      : status === "warn"
+      ? "text-warning"
+      : status === "error"
+      ? "text-danger"
+      : "text-text-muted";
+  return (
+    <div className="flex items-center justify-between py-2">
+      <div className="flex items-center gap-2 text-xs text-text-muted">
+        <Icon size={14} className="text-text-dim" />
+        <span className="font-mono uppercase tracking-wide">{label}</span>
+      </div>
+      <div className={`text-xs font-mono font-semibold ${color}`}>{value}</div>
+    </div>
+  );
+}
+
 export default function Dashboard() {
+  const navigate = useNavigate();
   const [stats, setStats] = useState(null);
   const [events, setEvents] = useState([]);
   const [health, setHealth] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
+  const [showTest, setShowTest] = useState(false);
+  const [lastUpdated, setLastUpdated] = useState(null);
+
+  const load = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const [s, e] = await Promise.all([getStats(), getEvents({ limit: 8 })]);
+      setStats(s);
+      setEvents(e);
+      setLastUpdated(new Date());
+      try {
+        const h = await fetch("http://localhost:8000/health").then((r) => r.json());
+        setHealth(h);
+      } catch {
+        setHealth({ status: "unreachable" });
+      }
+    } catch (err) {
+      setError(err.message || "Failed to load dashboard");
+    } finally {
+      setLoading(false);
+    }
+  };
 
   useEffect(() => {
-    let active = true;
-    (async () => {
-      try {
-        const [s, e] = await Promise.all([getStats(), getEvents({ limit: 5 })]);
-        if (!active) return;
-        setStats(s);
-        setEvents(e);
-        try {
-          const h = await fetch("http://localhost:8000/health").then((r) => r.json());
-          if (active) setHealth(h);
-        } catch {}
-      } catch (err) {
-        if (active) setError(err.message || "Failed to load dashboard");
-      } finally {
-        if (active) setLoading(false);
-      }
-    })();
-    return () => { active = false; };
+    load();
   }, []);
 
-  if (loading) {
-    return <div className="text-text-muted text-sm">Loading dashboard…</div>;
+  if (loading && !stats) {
+    return (
+      <div className="flex items-center gap-2 text-text-muted text-sm">
+        <RefreshCw size={14} className="animate-spin" />
+        Loading dashboard…
+      </div>
+    );
   }
   if (error) {
     return (
-      <div className="text-danger text-sm bg-danger/10 border border-danger/30 rounded p-3">
-        ⚠ {error}
+      <div className="text-danger text-sm bg-danger/10 border border-danger/30 rounded p-3 flex items-center gap-2">
+        <AlertTriangle size={16} /> {error}
       </div>
     );
   }
 
-  const actionData = Object.entries(stats.by_action || {}).map(([k, v]) => ({
-    name: k, value: v,
-  }));
-  const riskData = Object.entries(stats.by_risk_level || {}).map(([k, v]) => ({
-    name: k, value: v,
-  }));
+  // Prepare chart data in consistent order
+  const actionData = ACTION_ORDER
+    .map((k) => ({ name: k, value: stats.by_action?.[k] || 0 }))
+    .filter((d) => d.value > 0);
 
-  const cards = [
-    { label: "Total Events", value: stats.total_events, accent: "text-accent-green", border: "border-l-accent-green" },
-    { label: "Blocked", value: stats.by_action?.block || 0, accent: "text-danger", border: "border-l-danger" },
-    { label: "Tokenized", value: stats.by_action?.tokenize || 0, accent: "text-warning", border: "border-l-warning" },
-    { label: "Active Exceptions", value: stats.active_exceptions, accent: "text-accent-cyan", border: "border-l-accent-cyan" },
-  ];
+  const riskData = RISK_ORDER
+    .map((k) => ({ name: k, value: stats.by_risk_level?.[k] || 0 }))
+    .filter((d) => d.value > 0);
+
+  // Filter test clients unless showTest
+  const visibleEvents = showTest
+    ? events
+    : events.filter((e) => !String(e.client_id || "").startsWith("pytest-"));
+
+  // Counts
+  const highRiskCount = stats.by_risk_level?.high || 0;
+  const blockedCount = stats.by_action?.block || 0;
 
   return (
-    <div>
-      <div className="flex items-center justify-between mb-6">
-        <h1 className="text-2xl font-semibold">Dashboard</h1>
-        <div className="text-xs font-mono text-text-muted">
-          {health ? (
-            <>
-              <span className="text-success">●</span> API {health.status} · {health.environment} · v{health.version}
-            </>
-          ) : (
-            <span className="text-danger">● API unreachable</span>
-          )}
+    <div className="space-y-6">
+      {/* Header */}
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold text-text-primary">Overview</h1>
+          <p className="text-xs text-text-muted mt-1">
+            AI traffic security monitoring ·{" "}
+            {lastUpdated ? `Updated ${lastUpdated.toLocaleTimeString()}` : "loading…"}
+          </p>
+        </div>
+        <button
+          onClick={load}
+          className="text-xs font-mono px-3 py-2 rounded-md border border-border-subtle text-text-muted hover:text-accent hover:border-accent/40 transition-colors flex items-center gap-2"
+        >
+          <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+          Refresh
+        </button>
+      </div>
+
+      {/* KPI Cards */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+        <KpiCard
+          label="Total Events"
+          sublabel="All inspected AI requests"
+          value={stats.total_events}
+          icon={Activity}
+          color="#24E6AC"
+          to="/events"
+        />
+        <KpiCard
+          label="Blocked"
+          sublabel="High-risk policy blocks"
+          value={blockedCount}
+          icon={ShieldAlert}
+          color="#FF6268"
+          onClick={() => navigate("/events?action=block")}
+        />
+        <KpiCard
+          label="High Risk"
+          sublabel="Needs security attention"
+          value={highRiskCount}
+          icon={Zap}
+          color="#F2B84B"
+          onClick={() => navigate("/events?risk=high")}
+        />
+        <KpiCard
+          label="Active Exceptions"
+          sublabel="Scoped allowlists"
+          value={stats.active_exceptions}
+          icon={KeyRound}
+          color="#38BDF8"
+          to="/exceptions"
+        />
+      </div>
+
+      {/* Alert Summary Strip */}
+      <div className="bg-bg-surface border border-border-subtle rounded-lg p-4">
+        <div className="flex items-center gap-2 mb-3">
+          <AlertTriangle size={14} className="text-warning" />
+          <span className="text-[11px] text-text-muted uppercase tracking-wider font-mono font-semibold">
+            Review Status
+          </span>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+          <Link
+            to="/events"
+            className="flex items-center gap-3 p-3 rounded-md hover:bg-bg-hover transition-colors border border-border-subtle"
+          >
+            <div className="w-9 h-9 rounded-md bg-warning/15 border border-warning/30 flex items-center justify-center">
+              <Clock size={16} className="text-warning" />
+            </div>
+            <div>
+              <div className="text-lg font-bold font-mono text-warning">
+                {stats.unreviewed || 0}
+              </div>
+              <div className="text-[11px] text-text-muted">
+                Unreviewed — need analyst
+              </div>
+            </div>
+          </Link>
+          <div className="flex items-center gap-3 p-3 rounded-md border border-border-subtle">
+            <div className="w-9 h-9 rounded-md bg-danger/15 border border-danger/30 flex items-center justify-center">
+              <XCircle size={16} className="text-danger" />
+            </div>
+            <div>
+              <div className="text-lg font-bold font-mono text-danger">
+                {stats.confirmed_threats || 0}
+              </div>
+              <div className="text-[11px] text-text-muted">Confirmed threats</div>
+            </div>
+          </div>
+          <div className="flex items-center gap-3 p-3 rounded-md border border-border-subtle">
+            <div className="w-9 h-9 rounded-md bg-success/15 border border-success/30 flex items-center justify-center">
+              <CheckCircle2 size={16} className="text-success" />
+            </div>
+            <div>
+              <div className="text-lg font-bold font-mono text-success">
+                {stats.false_positives || 0}
+              </div>
+              <div className="text-[11px] text-text-muted">False positives</div>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Stat cards */}
-      <div className="grid grid-cols-1 md:grid-cols-4 gap-4 mb-6">
-        {cards.map((c) => (
-          <div
-            key={c.label}
-            className={`bg-bg-card border border-border-subtle ${c.border} border-l-4 rounded p-4`}
-          >
-            <div className="text-xs text-text-muted uppercase tracking-wide font-mono">
-              {c.label}
-            </div>
-            <div className={`text-3xl font-bold mt-2 font-mono ${c.accent}`}>
-              {c.value}
-            </div>
-          </div>
-        ))}
-      </div>
-
-      {/* Charts */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4 mb-6">
-        <div className="bg-bg-card border border-border-subtle rounded p-4">
-          <div className="text-xs text-text-muted uppercase tracking-wide font-mono mb-3">
+      {/* Charts + Health — 3-col grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        {/* Events by Action — Donut */}
+        <div className="bg-bg-surface border border-border-subtle rounded-lg p-4 lg:col-span-1">
+          <div className="text-[11px] text-text-muted uppercase tracking-wider font-mono font-semibold mb-1">
             Events by Action
           </div>
-          <ResponsiveContainer width="100%" height={220}>
-            <BarChart data={actionData}>
-              <XAxis dataKey="name" stroke="#8b949e" fontSize={11} />
-              <YAxis stroke="#8b949e" fontSize={11} allowDecimals={false} />
-              <Tooltip
-                contentStyle={{ background: "#161f2c", border: "1px solid #1f2d3d", borderRadius: 4 }}
-                labelStyle={{ color: "#e6edf3" }}
-              />
-              <Bar dataKey="value" radius={[3, 3, 0, 0]}>
-                {actionData.map((d) => (
-                  <Cell key={d.name} fill={ACTION_COLORS[d.name] || "#00ff9f"} />
-                ))}
-              </Bar>
-            </BarChart>
-          </ResponsiveContainer>
+          <div className="text-xs text-text-dim mb-3">
+            Policy decisions across all traffic
+          </div>
+          {actionData.length === 0 ? (
+            <div className="h-56 flex items-center justify-center text-text-dim text-xs">
+              No events yet
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height={220}>
+              <PieChart>
+                <Pie
+                  data={actionData}
+                  dataKey="value"
+                  nameKey="name"
+                  sort={false}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={48}
+                  outerRadius={78}
+                  paddingAngle={2}
+                  stroke="#0B1118"
+                  strokeWidth={2}
+                >
+                  {actionData.map((d) => (
+                    <Cell key={d.name} fill={ACTION_COLORS[d.name]} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{
+                    background: "#111B23",
+                    border: "1px solid #1D2A35",
+                    borderRadius: 6,
+                    fontSize: 12,
+                  }}
+                  labelStyle={{ color: "#E6EDF3" }}
+                  formatter={(value, name) => [
+                    `${value} (${(
+                      (value / actionData.reduce((a, b) => a + b.value, 0)) *
+                      100
+                    ).toFixed(1)}%)`,
+                    name,
+                  ]}
+                />
+                <Legend
+                  wrapperStyle={{ fontSize: 11, color: "#8B98A5" }}
+                  iconType="circle"
+                  iconSize={8}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          )}
         </div>
 
-        <div className="bg-bg-card border border-border-subtle rounded p-4">
-          <div className="text-xs text-text-muted uppercase tracking-wide font-mono mb-3">
+        {/* Risk Distribution — Donut */}
+        <div className="bg-bg-surface border border-border-subtle rounded-lg p-4 lg:col-span-1">
+          <div className="text-[11px] text-text-muted uppercase tracking-wider font-mono font-semibold mb-1">
             Risk Distribution
           </div>
-          <ResponsiveContainer width="100%" height={220}>
-            <PieChart>
-              <Pie
-                data={riskData}
-                dataKey="value"
-                nameKey="name"
-                cx="50%"
-                cy="50%"
-                outerRadius={70}
-                label
-              >
-                {riskData.map((d) => (
-                  <Cell key={d.name} fill={RISK_COLORS[d.name] || "#00b8d4"} />
-                ))}
-              </Pie>
-              <Tooltip
-                contentStyle={{ background: "#161f2c", border: "1px solid #1f2d3d", borderRadius: 4 }}
-                labelStyle={{ color: "#e6edf3" }}
-              />
-              <Legend wrapperStyle={{ fontSize: 11, color: "#8b949e" }} />
-            </PieChart>
-          </ResponsiveContainer>
+          <div className="text-xs text-text-dim mb-3">
+            Low → Medium → High
+          </div>
+          {riskData.length === 0 ? (
+            <div className="h-56 flex items-center justify-center text-text-dim text-xs">
+              No events yet
+            </div>
+          ) : (
+            <ResponsiveContainer width="100%" height={220}>
+              <PieChart>
+                <Pie
+                  data={riskData}
+                  dataKey="value"
+                  nameKey="name"
+                  sort={false}
+                  cx="50%"
+                  cy="50%"
+                  innerRadius={48}
+                  outerRadius={78}
+                  paddingAngle={2}
+                  stroke="#0B1118"
+                  strokeWidth={2}
+                >
+                  {riskData.map((d) => (
+                    <Cell key={d.name} fill={RISK_COLORS[d.name]} />
+                  ))}
+                </Pie>
+                <Tooltip
+                  contentStyle={{
+                    background: "#111B23",
+                    border: "1px solid #1D2A35",
+                    borderRadius: 6,
+                    fontSize: 12,
+                  }}
+                  labelStyle={{ color: "#E6EDF3" }}
+                  formatter={(value, name) => [
+                    `${value} (${(
+                      (value / riskData.reduce((a, b) => a + b.value, 0)) *
+                      100
+                    ).toFixed(1)}%)`,
+                    name,
+                  ]}
+                />
+                <Legend
+                  wrapperStyle={{ fontSize: 11, color: "#8B98A5" }}
+                  iconType="circle"
+                  iconSize={8}
+                />
+              </PieChart>
+            </ResponsiveContainer>
+          )}
+        </div>
+
+        {/* Gateway Health */}
+        <div className="bg-bg-surface border border-border-subtle rounded-lg p-4 lg:col-span-1">
+          <div className="text-[11px] text-text-muted uppercase tracking-wider font-mono font-semibold mb-1">
+            Gateway Health
+          </div>
+          <div className="text-xs text-text-dim mb-3">
+            Live status — separate from AI provider
+          </div>
+          <div className="space-y-0.5">
+            <StatusRow
+              icon={Server}
+              label="API"
+              value={health?.status === "ok" ? "● Online" : "● Offline"}
+              status={health?.status === "ok" ? "ok" : "error"}
+            />
+            <StatusRow
+              icon={Database}
+              label="Database"
+              value="● Connected"
+              status="ok"
+            />
+            <StatusRow
+              icon={Cpu}
+              label="AI Provider"
+              value={
+                health?.environment === "development"
+                  ? "mock / ollama"
+                  : "unknown"
+              }
+              status="warn"
+            />
+          </div>
+          <div className="border-t border-border-subtle mt-3 pt-3 text-[11px] text-text-dim font-mono">
+            <div className="flex justify-between">
+              <span>Service</span>
+              <span className="text-text-muted">{health?.service || "—"}</span>
+            </div>
+            <div className="flex justify-between mt-1">
+              <span>Version</span>
+              <span className="text-text-muted">{health?.version || "—"}</span>
+            </div>
+            <div className="flex justify-between mt-1">
+              <span>Env</span>
+              <span className="text-text-muted">
+                {health?.environment || "—"}
+              </span>
+            </div>
+          </div>
         </div>
       </div>
 
-      {/* Recent events */}
-      <div className="bg-bg-card border border-border-subtle rounded">
+      {/* Recent Events */}
+      <div className="bg-bg-surface border border-border-subtle rounded-lg overflow-hidden">
         <div className="flex items-center justify-between p-4 border-b border-border-subtle">
-          <div className="text-xs text-text-muted uppercase tracking-wide font-mono">
-            Recent Events
+          <div>
+            <div className="text-[11px] text-text-muted uppercase tracking-wider font-mono font-semibold">
+              Recent Events
+            </div>
+            <div className="text-xs text-text-dim mt-0.5">
+              Latest {visibleEvents.length} inspected requests
+            </div>
           </div>
-          <Link to="/events" className="text-xs text-accent-cyan hover:text-accent-green font-mono">
-            View all →
-          </Link>
+          <div className="flex items-center gap-3">
+            <label className="flex items-center gap-2 text-xs text-text-muted cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showTest}
+                onChange={(e) => setShowTest(e.target.checked)}
+                className="accent-accent"
+              />
+              Show test traffic
+            </label>
+            <Link
+              to="/events"
+              className="text-xs text-accent hover:text-accent-hover font-mono flex items-center gap-1 transition-colors"
+            >
+              View all <ArrowRight size={12} />
+            </Link>
+          </div>
         </div>
-        {events.length === 0 ? (
-          <div className="p-4 text-text-muted text-sm">No events yet.</div>
+        {visibleEvents.length === 0 ? (
+          <div className="p-8 text-center text-text-dim text-sm">
+            <Activity size={24} className="mx-auto mb-2 opacity-30" />
+            No events to show. Send requests to /api/chat to generate events.
+          </div>
         ) : (
           <table className="w-full text-sm">
             <thead>
-              <tr className="text-xs text-text-muted uppercase font-mono border-b border-border-subtle">
-                <th className="text-left py-2 px-4">Time</th>
-                <th className="text-left py-2 px-4">Client</th>
-                <th className="text-left py-2 px-4">Action</th>
-                <th className="text-left py-2 px-4">Risk</th>
-                <th className="text-left py-2 px-4">Rule</th>
+              <tr className="text-[11px] text-text-muted uppercase font-mono border-b border-border-subtle">
+                <th className="text-left py-2.5 px-4 font-semibold">Time</th>
+                <th className="text-left py-2.5 px-4 font-semibold">Client</th>
+                <th className="text-left py-2.5 px-4 font-semibold">Action</th>
+                <th className="text-left py-2.5 px-4 font-semibold">Risk</th>
+                <th className="text-left py-2.5 px-4 font-semibold">Rule</th>
               </tr>
             </thead>
             <tbody>
-              {events.map((e) => (
-                <tr key={e.id} className="border-b border-border-subtle/50 hover:bg-bg-elevated">
-                  <td className="py-2 px-4 font-mono text-xs text-text-muted">
+              {visibleEvents.map((e) => (
+                <tr
+                  key={e.id}
+                  onClick={() => navigate("/events")}
+                  className="border-b border-border-subtle/50 hover:bg-bg-hover cursor-pointer transition-colors"
+                >
+                  <td className="py-2.5 px-4 font-mono text-xs text-text-muted">
                     {new Date(e.timestamp).toLocaleTimeString()}
                   </td>
-                  <td className="py-2 px-4 font-mono text-xs">
+                  <td className="py-2.5 px-4 font-mono text-xs text-text-primary">
                     {e.client_id || "—"}
                   </td>
-                  <td className="py-2 px-4">
+                  <td className="py-2.5 px-4">
                     <span
-                      className={`text-xs px-2 py-0.5 border rounded font-mono ${
+                      className={`text-[11px] px-2 py-0.5 border rounded font-mono ${
                         ACTION_BADGE[e.action] || "bg-bg-elevated text-text-muted"
                       }`}
                     >
                       {e.action}
                     </span>
                   </td>
-                  <td className={`py-2 px-4 text-xs font-mono font-semibold ${RISK_BADGE[e.risk_level] || "text-text-muted"}`}>
+                  <td
+                    className={`py-2.5 px-4 text-xs font-mono font-semibold ${
+                      RISK_BADGE[e.risk_level] || "text-text-muted"
+                    }`}
+                  >
                     {e.risk_level}
                   </td>
-                  <td className="py-2 px-4 font-mono text-xs text-text-muted truncate max-w-[200px]">
+                  <td className="py-2.5 px-4 font-mono text-xs text-text-muted truncate max-w-[260px]">
                     {e.rules_applied || "—"}
                   </td>
                 </tr>

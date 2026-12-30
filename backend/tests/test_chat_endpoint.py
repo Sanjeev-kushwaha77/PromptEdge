@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from app.authentication.security import generate_api_key, hash_api_key
 from app.core.config import settings
 from app.database.database import SessionLocal
-from app.database.models import Client
+from app.database.models import AuditEvent, Client
 from app.main import app
 
 client = TestClient(app)
@@ -28,15 +28,14 @@ def _force_mock_provider(monkeypatch):
 def auth_headers():
     """
     Create a test client in DB with a unique client_id, return X-API-Key header.
-
-    client_id is derived from the random key prefix so repeated test runs
-    don't collide on the unique constraint.
+    Cleans up the client (and its audit rows) on teardown.
     """
     raw_key = generate_api_key()
+    client_id = f"pytest-{raw_key[:16]}"
     db = SessionLocal()
     try:
         test_client = Client(
-            client_id=f"pytest-{raw_key[:16]}",
+            client_id=client_id,
             name="Pytest Client",
             api_key_hash=hash_api_key(raw_key),
             allowed_models="*",
@@ -46,7 +45,17 @@ def auth_headers():
         db.commit()
     finally:
         db.close()
-    return {"X-API-Key": raw_key}
+
+    yield {"X-API-Key": raw_key, "client_id": client_id}
+
+    # Teardown — cleanup
+    db = SessionLocal()
+    try:
+        db.query(AuditEvent).filter(AuditEvent.client_id == client_id).delete()
+        db.query(Client).filter(Client.client_id == client_id).delete()
+        db.commit()
+    finally:
+        db.close()
 
 
 # ---------------------------------------------------------------------------
