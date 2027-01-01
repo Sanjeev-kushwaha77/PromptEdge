@@ -30,7 +30,11 @@ async function request(path, options = {}) {
 
   if (res.status === 401) {
     clearToken();
-    // Let caller handle — usually redirect to login
+    // Redirect to login (unless we're already on login page)
+    if (window.location.pathname !== "/login") {
+      window.location.href = "/login";
+    }
+    throw new Error("Session expired — please log in again");
   }
 
   let data = null;
@@ -79,10 +83,19 @@ export async function setVerdict(eventId, verdict, note = null, createException 
     }),
   });
 }
+export async function getEventEvidence(eventId) {
+  return request(`/api/events/${eventId}/evidence`);
+}
 
 // ----- Stats -----
 export async function getStats() {
   return request("/api/stats/summary");
+}
+export async function getTopRules(limit = 5) {
+  return request(`/api/stats/rules?limit=${limit}`);
+}
+export async function getTimeline(hours = 24) {
+  return request(`/api/stats/timeline?hours=${hours}`);
 }
 
 // ----- Clients -----
@@ -94,6 +107,12 @@ export async function createClient(payload) {
   return request("/api/clients", {
     method: "POST",
     body: JSON.stringify(payload),
+  });
+}
+export async function toggleClient(clientId, isActive) {
+  return request(`/api/clients/${clientId}/toggle`, {
+    method: "PATCH",
+    body: JSON.stringify({ is_active: isActive }),
   });
 }
 

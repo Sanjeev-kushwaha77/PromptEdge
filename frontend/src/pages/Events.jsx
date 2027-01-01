@@ -1,3 +1,4 @@
+
 import { useEffect, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import {
@@ -7,6 +8,7 @@ import {
   X,
   ShieldAlert,
   AlertTriangle,
+  Download,
   Info,
 } from "lucide-react";
 import { getEvents } from "../api";
@@ -108,13 +110,80 @@ export default function Events() {
     setSearchParams(new URLSearchParams(), { replace: true });
     setSearch("");
   };
+    const exportCsv = () => {
+    if (filtered.length === 0) return;
+
+    const headers = [
+      "id",
+      "timestamp",
+      "client_id",
+      "action",
+      "risk_level",
+      "risk_score",
+      "reason",
+      "rules_applied",
+      "findings_count",
+      "alert_emitted",
+      "model",
+      "latency_ms",
+      "analyst_verdict",
+      "analyst_note",
+      "request_id",
+    ];
+
+    const escape = (v) => {
+      if (v === null || v === undefined) return "";
+      const s = String(v);
+      if (s.includes(",") || s.includes('"') || s.includes("\n")) {
+        return `"${s.replace(/"/g, '""')}"`;
+      }
+      return s;
+    };
+
+    const rows = filtered.map((e) =>
+      [
+        e.id,
+        e.timestamp,
+        e.client_id,
+        e.action,
+        e.risk_level,
+        e.risk_score,
+        e.reason,
+        e.rules_applied,
+        e.findings_count,
+        e.alert_emitted,
+        e.model,
+        e.latency_ms,
+        e.analyst_verdict,
+        e.analyst_note,
+        e.request_id,
+      ]
+        .map(escape)
+        .join(",")
+    );
+
+    const csv = [headers.join(","), ...rows].join("\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+
+    const now = new Date();
+    const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}_${String(now.getHours()).padStart(2, "0")}${String(now.getMinutes()).padStart(2, "0")}`;
+
+    link.href = url;
+    link.download = `promptedge_events_${stamp}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
 
   const hasFilters = actionFilter || riskFilter || search.trim();
 
   return (
     <div className="space-y-5">
       {/* Header */}
-      <div className="flex items-start justify-between gap-4">
+            <div className="flex items-start justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold text-text-primary">
             Security Events
@@ -124,13 +193,24 @@ export default function Events() {
             {hasFilters && " · filters active"}
           </p>
         </div>
-        <button
-          onClick={load}
-          className="text-xs font-mono px-3 py-2 rounded-md border border-border-subtle text-text-muted hover:text-accent hover:border-accent/40 transition-colors flex items-center gap-2"
-        >
-          <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
-          Refresh
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={exportCsv}
+            disabled={filtered.length === 0}
+            className="text-xs font-mono px-3 py-2 rounded-md border border-border-subtle text-text-muted hover:text-accent hover:border-accent/40 transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
+            title={filtered.length === 0 ? "No events to export" : "Export filtered events as CSV"}
+          >
+            <Download size={12} />
+            Export CSV
+          </button>
+          <button
+            onClick={load}
+            className="text-xs font-mono px-3 py-2 rounded-md border border-border-subtle text-text-muted hover:text-accent hover:border-accent/40 transition-colors flex items-center gap-2"
+          >
+            <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
+            Refresh
+          </button>
+        </div>
       </div>
 
       {/* Search + filters toolbar */}
@@ -308,6 +388,9 @@ export default function Events() {
                     )}
                     {e.analyst_verdict === "false_positive" && (
                       <span className="text-success">✗ FP</span>
+                    )}
+                    {e.analyst_verdict === "inconclusive" && (
+                      <span className="text-warning">⚠ inconcl.</span>
                     )}
                     {!e.analyst_verdict && (
                       <span className="text-text-dim">—</span>
