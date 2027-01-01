@@ -1,9 +1,11 @@
+
 """
 PromptEdge — Clients API (Admin only)
 
 Endpoints:
-  POST /api/clients        -> create a new API client, return raw API key ONCE
-  GET  /api/clients        -> list clients (no raw keys, only metadata)
+  POST  /api/clients              -> create a new API client, return raw API key ONCE
+  GET   /api/clients              -> list clients (no raw keys, only metadata)
+  PATCH /api/clients/{client_id}/toggle -> activate or deactivate a client
 """
 
 from __future__ import annotations
@@ -42,6 +44,10 @@ class ClientResponse(BaseModel):
     client_id: str
     name: str
     allowed_models: str
+    is_active: bool
+
+
+class ClientToggleRequest(BaseModel):
     is_active: bool
 
 
@@ -100,3 +106,34 @@ def list_clients(
         )
         for c in clients
     ]
+
+
+@router.patch("/{client_id}/toggle", response_model=ClientResponse)
+def toggle_client(
+    client_id: str,
+    request: ClientToggleRequest,
+    db: Session = Depends(get_db),
+    _admin: User = Depends(require_admin),
+):
+    """
+    Activate or deactivate a client without deleting it.
+
+    - Deactivated clients → 401 on /api/chat (existing API key rejected)
+    - Re-activated → same API key works again (hash still in DB)
+    - Record preserved — audit trail stays intact
+    """
+    c = db.query(Client).filter(Client.client_id == client_id).first()
+    if c is None:
+        raise HTTPException(status_code=404, detail="Client not found")
+
+    c.is_active = request.is_active
+    db.commit()
+    db.refresh(c)
+
+    return ClientResponse(
+        id=c.id,
+        client_id=c.client_id,
+        name=c.name,
+        allowed_models=c.allowed_models,
+        is_active=c.is_active,
+    )
