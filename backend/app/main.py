@@ -2,15 +2,15 @@
 PromptEdge — Enterprise AI Security Gateway
 FastAPI application entry point.
 
-Run (from backend/):
-    uvicorn app.main:app --reload
-
-Docs:
-    http://127.0.0.1:8000/docs
+Rate limiting: in-memory middleware, per API key (30/min default).
 """
 
-from fastapi import FastAPI
+import time as _time
+from collections import defaultdict
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 from app.api.auth import router as auth_router
 from app.api.chat import router as chat_router
@@ -27,7 +27,7 @@ app = FastAPI(
     debug=settings.app_debug,
 )
 
-# CORS — allow the React dev server (localhost:5173) to call the API
+# CORS
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["http://localhost:5173"],
@@ -35,6 +35,41 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+# ---------------------------------------------------------------------------
+# Rate limiting middleware — per API key, in-memory sliding window
+# ---------------------------------------------------------------------------
+
+_rate_buckets: dict[str, list[float]] = defaultdict(list)
+
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    """Enforce per-API-key rate limit on /api/chat."""
+    if request.url.path == "/api/chat" and request.method == "POST":
+        if settings.rate_limit_per_minute > 0:
+            api_key = request.headers.get("X-API-Key", "")
+            if api_key:
+                now = _time.time()
+                window_start = now - 60
+                bucket = [t for t in _rate_buckets[api_key] if t > window_start]
+                if len(bucket) >= settings.rate_limit_per_minute:
+                    return JSONResponse(
+                        status_code=429,
+                        content={
+                            "detail": f"Rate limit exceeded: {settings.rate_limit_per_minute} requests/minute",
+                        },
+                        headers={"Retry-After": "60"},
+                    )
+                bucket.append(now)
+                _rate_buckets[api_key] = bucket
+    return await call_next(request)
+
+
+# ---------------------------------------------------------------------------
+# Routers
+# ---------------------------------------------------------------------------
 
 app.include_router(chat_router)
 app.include_router(auth_router)

@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     fail_policy: str = "closed"
     default_risk_threshold: float = 0.7
 
+        # ----- Rate Limiting (Step 25) -----
+    rate_limit_per_minute: int = 30   # 0 = disabled
+
     # ----- Logging -----
     log_level: str = "INFO"
     store_raw_prompts: bool = False

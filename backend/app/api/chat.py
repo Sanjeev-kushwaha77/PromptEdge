@@ -2,20 +2,7 @@
 PromptEdge — Chat API Endpoint
 
 POST /api/chat — the end-to-end gateway endpoint.
-
-Pipeline:
-    prompt
-      -> prompt_inspection (secret + injection detection)
-      -> dlp_engine (PII detection)
-      -> risk_scoring (aggregate)
-      -> policy_engine (allow / block / redact / alert)
-      -> audit event (metadata only, no raw content)
-      -> action:
-           allow  -> forward to provider -> inspect response -> return
-           redact -> redact spans, forward -> inspect response -> return
-           block  -> record audit -> return 403 with decision details
-           alert  -> forward + emit async alert
-      -> response_inspection (secret + PII + injection on AI output)
+Rate limiting is enforced via middleware in main.py (per API key).
 
 Auth: X-API-Key header required (Step 19).
 Audit: every decision persists to audit_events (Step 20).
@@ -41,10 +28,10 @@ from app.security.dlp_engine import inspect_pii
 from app.security.policy_engine import _try_apply_exception, evaluate_policy
 from app.security.prompt_inspection import inspect_prompt
 from app.security.redaction import redact_findings
-from app.security.tokenization import restore_text, tokenize_text
 from app.security.response_inspection import inspect_response
-from app.security.session_tracker import get_session_pii_types, update_session_pii
 from app.security.risk_scoring import calculate_risk
+from app.security.session_tracker import update_session_pii
+from app.security.tokenization import restore_text, tokenize_text
 
 router = APIRouter(prefix="/api", tags=["chat"])
 
@@ -58,7 +45,7 @@ class ChatRequest(BaseModel):
     model: str | None = Field(default=None, description="target model id")
     session_id: str | None = Field(
         default=None,
-        description="optional session id for cross-prompt PII tracking (Step 21B)",
+        description="optional session id for cross-prompt PII tracking",
     )
 
 
@@ -84,25 +71,17 @@ def chat(
     client: Client = Depends(get_current_client),
     db: Session = Depends(get_db),
 ) -> ChatResponse:
-    """
-    Inspect a prompt, apply policy, call the model, inspect the response,
-    and record a metadata-only audit event.
-
-    Requires: X-API-Key header with a valid gateway-issued API key.
-    """
+    """Inspect a prompt, apply policy, call the model, inspect the response."""
     request_id = str(uuid.uuid4())
     started_at = time.perf_counter()
 
-    # 1. Run detection engines on the PROMPT
+    # 1. Run detection engines
     secret_findings = inspect_prompt(request.prompt)
     pii_findings = inspect_pii(request.prompt)
     findings = secret_findings + pii_findings
 
-    # 1b. Session-aware PII aggregation (Step 21B)
-    # Track PII types across prompts in this session.
-    # If session accumulates 3+ distinct PII types -> treat as bundle -> block.
+    # 1b. Session-aware PII aggregation
     session_pii_count = 0
-    session_pii_types: list[str] = []
     if request.session_id:
         current_pii_types = [f.rule_id for f in pii_findings]
         session_pii_types = update_session_pii(
@@ -112,15 +91,12 @@ def chat(
         )
         session_pii_count = len(session_pii_types)
 
-    # 2. Risk + policy decision
+    # 2. Risk + policy
     risk = calculate_risk(findings)
     decision = evaluate_policy(findings, risk=risk)
     decision = _try_apply_exception(decision, db=db, client_id=client.client_id)
 
-    # 2b. Session bundle override (Step 21B):
-    # If the SESSION has accumulated 3+ distinct PII types, block even if
-    # this single prompt looks safe — the combined profile is identifiable.
-    # (Secrets/injection still take priority via existing rules.)
+    # 2b. Session bundle override
     if (
         session_pii_count >= 3
         and decision.action not in ("block",)
@@ -136,7 +112,7 @@ def chat(
             alert_emitted=True,
         )
 
-    # 3. Block the prompt if policy says so
+    # 3. Block path
     if decision.action == "block":
         latency_ms = (time.perf_counter() - started_at) * 1000
         record_audit_event(
@@ -165,7 +141,7 @@ def chat(
             },
         )
 
-    # 4. Prepare the prompt to forward (tokenize if PII combination, redact fallback)
+    # 4. Prepare prompt
     token_mapping: dict[str, str] = {}
     if decision.action == "tokenize":
         forwarded, token_mapping = tokenize_text(request.prompt, findings)
@@ -174,23 +150,19 @@ def chat(
     else:
         forwarded = request.prompt
 
-    # 5. Call the configured provider (mock or ollama)
+    # 5. Provider call
     if settings.ai_provider == "ollama":
         provider_response = call_ollama_provider(forwarded, model=request.model)
     else:
         provider_response = call_mock_provider(forwarded)
 
-    # 5b. Restore tokens in the AI response (Step 21C)
-    # If we tokenized the prompt, restore original values in the response.
+    # 5b. Restore tokens
     provider_content_final = provider_response.content
     if token_mapping:
         provider_content_final = restore_text(provider_response.content, token_mapping)
 
-    # 6. Inspect the AI RESPONSE (paper §3.1 Objective 5)
+    # 6. Response inspection
     response_findings = inspect_response(provider_content_final)
-
-    # 6. Inspect the AI RESPONSE (paper §3.1 Objective 5)
-    response_findings = inspect_response(provider_response.content)
     if response_findings:
         response_risk = calculate_risk(response_findings)
         response_decision = evaluate_policy(response_findings, risk=response_risk)
@@ -222,7 +194,7 @@ def chat(
                 },
             )
 
-    # 7. Record audit for allow / redact / alert
+    # 7. Audit for allow/redact/tokenize/alert
     latency_ms = (time.perf_counter() - started_at) * 1000
     record_audit_event(
         db=db,
@@ -239,7 +211,7 @@ def chat(
         request_id=request_id,
     )
 
-    # 8. Return the decision + response
+    # 8. Return
     return ChatResponse(
         action=decision.action,
         response=provider_content_final,
