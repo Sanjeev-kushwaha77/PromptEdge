@@ -6,6 +6,7 @@ Rate limiting is enforced via middleware in main.py (per API key).
 
 Auth: X-API-Key header required (Step 19).
 Audit: every decision persists to audit_events (Step 20).
+Evidence: masked snippets per finding in event_evidence (Step 22A).
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from app.logging.audit import record_audit_event
 from app.providers.mock_adapter import call_mock_provider
 from app.providers.ollama_adapter import call_ollama_provider
 from app.security.dlp_engine import inspect_pii
+from app.security.evidence import build_evidence_records, record_evidence
 from app.security.policy_engine import _try_apply_exception, evaluate_policy
 from app.security.prompt_inspection import inspect_prompt
 from app.security.redaction import redact_findings
@@ -115,7 +117,7 @@ def chat(
     # 3. Block path
     if decision.action == "block":
         latency_ms = (time.perf_counter() - started_at) * 1000
-        record_audit_event(
+        audit_event = record_audit_event(
             db=db,
             client_id=client.client_id,
             action=decision.action,
@@ -129,6 +131,10 @@ def chat(
             latency_ms=latency_ms,
             request_id=request_id,
         )
+        # Evidence snippets (Step 22A) — masked, per finding
+        evidence = build_evidence_records(findings, request.prompt, "incoming_prompt")
+        record_evidence(db, audit_event.id, evidence)
+
         raise HTTPException(
             status_code=403,
             detail={
@@ -168,7 +174,7 @@ def chat(
         response_decision = evaluate_policy(response_findings, risk=response_risk)
         if response_decision.action == "block":
             latency_ms = (time.perf_counter() - started_at) * 1000
-            record_audit_event(
+            audit_event = record_audit_event(
                 db=db,
                 client_id=client.client_id,
                 action="block",
@@ -182,6 +188,12 @@ def chat(
                 latency_ms=latency_ms,
                 request_id=request_id,
             )
+            # Evidence from the AI response (not the prompt)
+            evidence = build_evidence_records(
+                response_findings, provider_content_final, "ai_response"
+            )
+            record_evidence(db, audit_event.id, evidence)
+
             raise HTTPException(
                 status_code=502,
                 detail={
@@ -196,7 +208,7 @@ def chat(
 
     # 7. Audit for allow/redact/tokenize/alert
     latency_ms = (time.perf_counter() - started_at) * 1000
-    record_audit_event(
+    audit_event = record_audit_event(
         db=db,
         client_id=client.client_id,
         action=decision.action,
@@ -210,6 +222,10 @@ def chat(
         latency_ms=latency_ms,
         request_id=request_id,
     )
+    # Evidence snippets (Step 22A) — masked, per finding
+    if findings:
+        evidence = build_evidence_records(findings, request.prompt, "incoming_prompt")
+        record_evidence(db, audit_event.id, evidence)
 
     # 8. Return
     return ChatResponse(

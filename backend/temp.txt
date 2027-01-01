@@ -1,0 +1,6 @@
+﻿ id |        masked_snippet         
+----+-------------------------------
+ 21 | ΓÇªse this OpenAI key: sk-***56
+ 20 | ΓÇªse this OpenAI key: sk-***56
+(2 rows)
+

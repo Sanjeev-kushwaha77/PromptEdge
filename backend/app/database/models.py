@@ -211,3 +211,42 @@ class PolicyException(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
+
+    # ---------------------------------------------------------------------------
+# EventEvidence — sanitized evidence per finding (Step 22A — evidence-based)
+# ---------------------------------------------------------------------------
+
+class EventEvidence(Base):
+    """
+    Sanitized evidence record — one per finding per event.
+
+    Privacy (paper §12 + evidence investigation principle):
+    - Stores ONLY masked snippet context (40-60 chars, sensitive value masked)
+    - NEVER stores full prompt / response / raw matched values
+    - NEVER stores tokenization mapping
+
+    Enables analysts to judge true positive vs false positive using
+    contextual evidence without storing the full prompt.
+    """
+
+    __tablename__ = "event_evidence"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+
+    event_id: Mapped[int] = mapped_column(
+        ForeignKey("audit_events.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    detector: Mapped[str] = mapped_column(String(64), nullable=False)
+    category: Mapped[str] = mapped_column(String(32), nullable=False)       # secret / pii / prompt_injection
+    rule_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    inspection_stage: Mapped[str] = mapped_column(String(32), nullable=False)  # incoming_prompt / ai_response
+
+    masked_snippet: Mapped[str] = mapped_column(Text, nullable=False)
+    start_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    end_offset: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
+    confidence: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)

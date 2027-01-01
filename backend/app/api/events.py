@@ -161,3 +161,36 @@ def set_verdict(
         "note": event.analyst_note,
         "exceptions_created": created_exceptions,
     }
+@router.get("/{event_id}/evidence")
+def get_event_evidence(
+    event_id: int,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    """Return sanitized evidence records for one event (Step 22A)."""
+    from app.database.models import EventEvidence
+
+    event = db.query(AuditEvent).filter(AuditEvent.id == event_id).first()
+    if event is None:
+        raise HTTPException(status_code=404, detail="Event not found")
+
+    rows = (
+        db.query(EventEvidence)
+        .filter(EventEvidence.event_id == event_id)
+        .order_by(EventEvidence.id)
+        .all()
+    )
+    return [
+        {
+            "id": r.id,
+            "detector": r.detector,
+            "category": r.category,
+            "rule_id": r.rule_id,
+            "inspection_stage": r.inspection_stage,
+            "masked_snippet": r.masked_snippet,
+            "start_offset": r.start_offset,
+            "end_offset": r.end_offset,
+            "confidence": r.confidence,
+        }
+        for r in rows
+    ]
