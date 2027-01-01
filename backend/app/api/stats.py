@@ -216,3 +216,36 @@ def timeline(
         cursor += timedelta(hours=1)
 
     return result
+
+@router.get("/rules")
+def top_rules(
+    limit: int = 5,
+    db: Session = Depends(get_db),
+    _user: User = Depends(get_current_user),
+):
+    """
+    Return top triggered security rules by occurrence count.
+
+    Each audit event may have multiple rules in `rules_applied` (comma-separated).
+    This endpoint splits them, counts, and returns the top N.
+
+    Returns: list of {rule_id, count}
+    """
+    from collections import Counter
+
+    rows = db.query(AuditEvent.rules_applied).filter(
+        AuditEvent.rules_applied != "",
+        AuditEvent.rules_applied.isnot(None),
+    ).all()
+
+    counter: Counter[str] = Counter()
+    for (rules_str,) in rows:
+        if not rules_str:
+            continue
+        for r in rules_str.split(","):
+            r = r.strip()
+            if r:
+                counter[r] += 1
+
+    top = counter.most_common(max(1, min(limit, 20)))
+    return [{"rule_id": r, "count": c} for r, c in top]
