@@ -116,10 +116,11 @@ def set_verdict(
 
     Only the current client's exceptions are created — not global.
     """
-    if request.verdict not in ("confirmed_threat", "false_positive"):
+    allowed = ("confirmed_threat", "false_positive", "inconclusive")
+    if request.verdict not in allowed:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="verdict must be 'confirmed_threat' or 'false_positive'",
+            detail=f"verdict must be one of: {', '.join(allowed)}",
         )
 
     event = db.query(AuditEvent).filter(AuditEvent.id == event_id).first()
